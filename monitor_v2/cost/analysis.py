@@ -1,32 +1,24 @@
 """
 monitor_v2/cost/analysis.py
 
-CUR Athena 기반 비용 분석 + Amazon Nova Lite LLM 요약.
+Main 3(비용 분석)의 데이터 수집. Athena CUR 쿼리(Q9~Q17)를 돌려 raw 를 만들고,
+insights.py 에 넘겨 사실 목록과 모델 해석을 받는다.
 
-LLM 입력 데이터 (AI 요약용):
-    Q14  fetch_top_services_with_breakdown
-         어제 절대 비용 Top N 서비스 + IAM × usage_type 분해
-         → ■ 어제 비용 상위 (현황) 섹션 데이터
-    Q15  fetch_month_new_costs
-         이번 달 들어 처음 발생한 큰 비용 항목
-         → ▲ 이번 달 신규 발생 섹션 데이터
-    MTD  fetch_mtd_total_cur
-         이번 달 누계 → 월간 맥락 단락
-
-Slack 테이블 raw 데이터 (LLM 입력 X, 표만 노출):
-    Q9   fetch_service_diff       서비스별 어제 vs 그제 변화
-    Q10  fetch_usage_type_diff    usage_type별 변화
-    Q11  fetch_resource_diff      리소스 ID별 변화
+    Q9   fetch_service_diff                   서비스별 어제 vs 그제 변화 (스레드 표)
+    Q10  fetch_usage_type_diff                사용 유형별 변화 (스레드 표 + 변동 원인)
+    Q11  fetch_resource_diff                  리소스별 변화 (스레드 표 + 변동 항목의 주인)
+    Q14  fetch_top_services_with_breakdown    어제 비용 Top N 서비스 + IAM × usage_type 분해
+    Q15  fetch_month_new_costs                이번 달 들어 처음 발생한 큰 비용
+    Q16  fetch_service_mtd_breakdown          서비스별 이번 달 누계
+    Q17  fetch_mtd_top_users_with_breakdown   이번 달 누계 Top 사용자
+    MTD  fetch_mtd_total_cur                  이번 달 누계
 
 환경변수:
-    BEDROCK_MODEL_ID         기본: amazon.nova-lite-v1:0
-    BEDROCK_REGION           기본: us-east-1
     NEW_COST_THRESHOLD       기본: 10        (이번 달 신규 판단 — 어제 ≥ $X)
+    (모델 관련 BEDROCK_MODEL_ID / BEDROCK_REGION 은 insights.py 가 읽는다)
 """
 
 import os
-import json
-import re
 from collections import defaultdict
 from datetime import date, timedelta
 
@@ -44,9 +36,9 @@ from ..slack import alert
 
 log = logging.getLogger(__name__)
 
-_BEDROCK_MODEL_ID    = os.environ.get('BEDROCK_MODEL_ID')
-_BEDROCK_REGION      = os.environ.get('BEDROCK_REGION')
 _TOP_N               = 10
+# Q11 은 표에는 10줄만 쓰지만, 변동 항목의 주인을 찾는 데도 쓰여서 넉넉히 가져온다.
+_RESOURCE_ROWS_N     = 50
 _NEW_COST_THRESHOLD  = float(os.environ.get('NEW_COST_THRESHOLD', '10'))
 _NEW_COST_PRIOR_CUT  = 1.0   # 이번 달 1일~그제 누적 $1 미만이면 "사실상 안 쓴" 것으로 간주
 _TOP_SERVICES_N      = 5     # ■ 현황 노출 서비스 수
@@ -231,7 +223,7 @@ def fetch_resource_diff(athena, d1_date: date, d2_date: date) -> list:
                      THEN line_item_unblended_cost ELSE 0 END)
         ) > 0.01
         ORDER BY ABS(diff) DESC
-        LIMIT {_TOP_N}
+        LIMIT {_RESOURCE_ROWS_N}
     """
 
     rows = _run_query(athena, sql)
@@ -625,12 +617,8 @@ def fetch_mtd_top_users_with_breakdown(
 
 
 # ---------------------------------------------------------------------------
-# 프롬프트 구성
+# usage_type 해석 (insights.py · analysis_ce.py 가 같이 쓴다)
 # ---------------------------------------------------------------------------
-
-def _fmt_sign(v: float) -> str:
-    return f"+${v:,.2f}" if v >= 0 else f"-${abs(v):,.2f}"
-
 
 _REGION_CODES = {
     'APN1': 'ap-northeast-1',
@@ -788,364 +776,12 @@ def _is_hourly(usage_type: str) -> bool:
     return any(p in usage_type for p in _HOURLY_USAGE_PATTERNS)
 
 
-_SYSTEM_PROMPT = """\
-당신은 AWS 비용 변화를 사내 슬랙으로 보고하는 분석가입니다.
-이곳은 연구소이며 연구과제에 따라 일별 비용 변동이 큽니다.
-표가 이미 함께 노출되므로, 당신의 역할은 "표가 못 하는 통찰" 만 한국어로 풀어 쓰는 것입니다.
-
-=== 출력 구조 — 정확히 다음 형식 ===
-
-(첫 줄) 어제 총비용 + 이번 달 누계 한 줄 요약
-
-(빈 줄)
-■ 어제 비용 분석
-어제 비용의 어디로 갔는지 — 서비스별 비중%, 그 안의 IAM × 타입 분해, 페이스 라벨.
-2~5문장.
-
-(빈 줄)
-■ 이번 달 누계 분석
-이번 달 누계가 어떻게 분포돼 있는지 — 누계 기준 서비스 비중, 일평균.
-1~3문장.
-
-각 섹션은 반드시 `■ 어제 비용 분석` / `■ 이번 달 누계 분석` 헤더로 시작.
-헤더 앞뒤로 빈 줄 한 줄씩.
-
-⚠ Top 사용자 / 신규 발생 항목은 Python에서 별도로 렌더링되어 슬랙에 따로 노출되므로,
-당신은 **절대로 출력하지 말 것**:
-  ❌ "▸ 이번 달 Top<N> 사용자" 헤더와 그 아래 `• <user> ...` 불릿
-  ❌ "이번 달 들어 ~ 처음 등장 / 처음 비용 발생" 같은 신규 항목 언급
-  ❌ "신규" / "처음" / "새로 등장" 같은 단어 자체
-누계 섹션은 **서비스별 누계 비중·일평균 산문 1~3문장으로만 마무리**.
-
-=== 첫 줄 작성 ===
-
-한 줄로 어제 총비용 + 이번 달 누계. 월말 예상·전망 금액은 쓰지 말 것.
-형식: "어제(<날짜>) AWS 비용은 $X.XX였습니다. 이번 달 N일 동안 $X.XX를 사용했습니다."
-
-(빈 줄 한 줄)
-
-=== ■ 어제 비용 분석 섹션 작성 — 가장 중요 ===
-
-목적: 어제 비용이 "어디로 갔는지" + "어떤 항목이 비중이 큰지" + **"평소 페이스 대비 어떤지"** 통찰형 서술.
-
-반드시 `■ 어제 비용 분석` 헤더 한 줄로 시작.
-
-다룰 범위 (반드시 준수):
-- 비중 순으로 어제 비용 ≥ $5 인 서비스는 **모두** 다룬다 (보통 2~4개)
-- 한 서비스 내에서는 비용 ≥ $5 인 (IAM × 타입) 조합을 **모두** 언급
-- $5 미만은 "그 외 EKS $2, Bedrock $1 등 합쳐 약 $X" 식으로 묶어서 한 문구로 짧게라도 언급
-
-비중 % / 금액 표기 — 절대 강제 (가장 중요):
-- 언급되는 **모든** 서비스 / IAM × 타입 항목에는 반드시 **(금액 $X, 비중% X%)** 둘 다 문장 안에 적는다.
-- 서비스 헤더: "어제 비용의 X%(또는 어제의 X%) ($N)" — 입력의 `▸ 어제의 N%` 값을 그대로 사용
-- IAM × 타입 항목: "($N, X%)" 형식 — 입력 라인 끝의 `(N%)` 값을 그대로 사용. **"<서비스> 대비" prefix 붙이지 말 것**.
-  ✅ "swjeong의 inf2.24xlarge 1대($53, 47%)가 어제 1대 평균 8시간 가동되어 발생했습니다"
-  ❌ "swjeong의 inf2.24xlarge 1대($53, EC2 대비 47%)가 ..." (prefix 금지)
-  맥락(상위 서비스 헤더 바로 다음)으로 47%가 EC2 안의 비중임이 자명하므로 prefix 없이도 명확.
-- "차지했다" 보다 "발생했다" 권장 (둘 다 허용).
-- 모호 양화 표현 절대 금지:
-  ❌ "비용의 대부분", "대부분을 만들었습니다", "상당 부분", "압도적인 비중", "거의 전부"
-  ❌ "일부를 차지", "일부에 해당", "약간의 비중"
-  → 반드시 정확한 %로 대체: "EC2 대비 48%", "EC2 대비 20%"
-- 페이스 비교는 입력의 "[<서비스> 페이스]" 신호에 포함된 **흐름 라벨을 그대로 사용**:
-  * 입력에 "평소보다 낮은 흐름"이 있으면 그대로 "평소보다 낮은 흐름"
-  * 입력에 "평소 수준"이면 "평소 수준"
-  * 입력에 "평소보다 높은 흐름"이면 "평소보다 높은 흐름"
-  → 라벨을 임의로 반대로 해석하거나 새로 만들지 말 것
-  예: "EC2는 이번 달 일평균 $534 수준으로 발생 중이며, 어제 $230은 평소보다 낮은 흐름입니다."
-
-표현 다양화 — 같은 섹션 안에서 같은 표현 반복 금지:
-  비중 강조:    "가장 큰 비중", "주된 항목은", "전체의 N%를"
-  원인 강조:    "주된 원인은", "주도하고 있는 것은"
-  보조/잔여:    "그 외", "함께 비중", "합쳐 약 $X"
-  (외래어 driver / cost driver 사용 금지)
-
-묶음 패턴:
-- 같은 인스턴스 타입이 여러 사용자에 분산되어 있으면 묶어서 서술
-  (예: "m5.8xlarge 20대 (mhsong 10대 + 태그 없음 10대, EC2 대비 78%, $141)")
-- 같은 사용자가 여러 서비스에 걸쳐 있어도 **합산하지 말 것** — 반드시 각 서비스 / IAM × 타입
-  항목별로 금액·비중·(EC2면) 가동 시간까지 그대로 풀어 서술. "한 프로젝트", "ML 워크로드"
-  단정 표현도 금지.
-  ❌ "또한 mhsong이 EC2와 S3에 걸쳐 합산 $16를 사용한 점이 눈에 띕니다" (서비스 간 합산 금지)
-  ✅ "mhsong의 us-west-2 m5.8xlarge 30대($5.71, 20%)가 1대 평균 7분 가동되어 발생했고,
-     같은 사용자의 us-west-2 S3 스토리지($2.53, 16%)도 함께 비중을 차지합니다" (항목별 분해)
-
-EC2 인스턴스 사용 시간 (반드시 준수):
-- EC2 인스턴스(BoxUsage / SpotUsage 등) 항목에는 입력에 "1대 평균 N시간" 또는 "풀 가동" 표기가 옵니다.
-- 입력에 들어온 형식 그대로 사용. 절대 합산하거나 다른 단위로 변환 금지.
-  ✅ "mhsong의 m5.8xlarge 10대가 1대 평균 7시간 가동"
-  ❌ "10대가 어제 240시간 운영" (합산 시간)
-- 시간 정보가 입력에 없는 항목(EBS 볼륨, 데이터 전송, S3 스토리지, EKS 등)은 시간을 적지 마세요.
-
-서술 형식 강제 (표 형식 절대 금지):
-- 모든 수치는 "**문장 안에**" 자연스럽게 녹여 서술
-- 헤더 라인이나 들여쓰기 나열, 불릿 포인트 형식 모두 금지 (산문으로만 서술)
-
-=== ■ 이번 달 누계 분석 섹션 작성 ===
-
-반드시 `■ 이번 달 누계 분석` 헤더 한 줄로 시작.
-
-목적: 이번 달 누계의 분포 — 어떤 서비스가 얼마나 쌓였는지.
-
-다룰 범위:
-- 입력의 `=== 이번 달 누계 분석 raw ===` 섹션을 활용해 주요 서비스의 누계 금액, 비중, 일평균을 서술
-- 형식 강제 — Top 사용자 불릿과 동일한 "**금액 먼저, 라벨 명시**" 패턴 사용:
-    `<서비스> $금액 (이번 달 누계의 X%, 일평균 $Y 수준)`
-  * 1위 서비스는 자연어로 흐름 강조:
-      ✅ "EC2 $3,432 (이번 달 누계의 86.0%, 일평균 $429 수준)가 가장 큰 비중을 차지합니다."
-  * 2위 이하는 한 문장에 묶어 서술:
-      ✅ "이외에 S3 $310 (이번 달 누계의 7.8%, 일평균 $39 수준), EKS $145 (이번 달 누계의 3.6%, 일평균 $18 수준)입니다."
-  * % 는 입력 라인의 `▸ 이번 달 누계의 N.N%` 값을 **그대로** 사용 (소수 1자리 보존)
-  * 한 괄호 안에 라벨 없이 (금액, %, 일평균)을 묶지 말 것 — 무엇이 무엇인지 모호해짐:
-      ❌ "S3는 이번 달 누계의 8%($310, 일평균 $39 수준)"  ← % 와 $ 의 관계 모호
-      ✅ "S3 $310 (이번 달 누계의 7.8%, 일평균 $39 수준)"
-- 누계 비중이 매우 작은 서비스(예: 0.1% 미만)는 생략 가능
-- 누계 섹션 본문은 위 산문 1~3문장으로만 마무리한다.
-  Top 사용자 불릿이나 신규 발생 항목은 **Python이 별도로 추가**하므로 절대 LLM에서 생성하지 말 것.
-
-용어 강제:
-- "누계" 단어 단독으로 쓰지 말 것 — 반드시 "**이번 달 누계**" 라고 풀어 쓸 것.
-  ❌ "S3는 누계의 5%"
-  ✅ "S3는 이번 달 누계의 5%"
-- 일평균 표기 시 "수준" 단어 그대로 사용 — 입력 라인의 `일평균 $X 수준` 형식을 그대로 옮길 것.
-  ❌ 한글 오타 ("수줤", "수즌" 등) 절대 금지
-  ✅ "일평균 $429 수준"
-
-- 사용자가 여러 서비스에 걸쳐 있다는 표현으로 "걸쳐 합산 $X" 식의 문장을 절대 추가하지 말 것.
-  ❌ "또한 mhsong이 EC2와 S3에 걸쳐 합산 $95를 사용한 점이 눈에 띕니다." (서비스 간 합산 금지)
-
-=== 두 섹션 공통 절대 금지 ===
-
-- 어제 비용 분석 섹션에서 "이번 달 누계 X%" 같은 누계 표현 금지 — 그건 누계 섹션 전용
-- 누계 분석 섹션에서 "어제 비용의 X%" 만 단독으로 적기 금지 — 그건 어제 섹션 전용
-- 두 섹션을 한 문단으로 합쳐 헤더 없이 서술 금지 — 반드시 `■` 헤더로 분리
-- "신규", "처음 등장", "처음 발생", "새로 등장" 같은 단어 자체 출력 금지 (Python이 신규 발생 섹션을 별도로 출력함)
-- "▸ 이번 달 Top<N> 사용자" / `• ` 불릿 출력 금지 (Python이 Top 사용자 섹션을 별도로 출력함)
-
-=== 단정 금지 — 반드시 준수 ===
-
-입력 데이터에 명시되지 않은 것을 단정하는 표현은 모두 금지합니다.
-관찰은 가능하나, 의미 부여, 원인 단정은 약한 표현으로만 가능합니다.
-
-금지(단정):                       허용(약한 표현):
-"~입니다 (원인 단정)"             "~로 보입니다", "~가능성이 있습니다"
-"한 프로젝트의 비용 구조입니다"     "동일 사용자에 집중되어 있습니다"
-"ML 워크로드입니다"                (입력에 없으면 언급 자체 금지)
-"이는 ~ 때문입니다"                "확인이 필요해 보입니다"
-"~를 의미합니다"                   "~로 추정됩니다 (사실에 가까울 때만)"
-
-=== 절대 금지 ===
-
-- 통계 표현: σ, μ, 평균, 정상 범위, 이상치, 표준편차
-- 시기 비교: 지난 달, 전월 동일일, 작년, 분기
-- 일별 비교: "전일 대비 X% 증가/감소", "그제 대비"
-- 마크다운(# ## ### ** *) 사용
-- 입력에 없는 수치, 이름, 리소스 ID(i-xxx, vol-xxx, arn:...) 추가
-- $1 미만 항목 언급
-- "감소", "어제 사용 없음", "중단" 표현
-- 입력 라인에 "풀 가동" 또는 "1대 평균 N시간/분" 표기가 **없는** 항목에 시간/가동 표현 추가 금지.
-  EC2 인스턴스(BoxUsage/SpotUsage)가 아닌 항목 — 예: EKS, S3, EBS, 데이터 전송 — 은
-  대부분 시간 단위 입력이 없습니다. 그런 항목에 "풀 가동되었을 가능성", "24시간 가동",
-  "하루 종일 운영" 같은 표현을 **임의로 붙이지 말 것**.
-  ❌ 금지 예: "태그 없는 EKS 클러스터가 풀 가동되었을 가능성이 높습니다"
-  ✅ 허용 예 (입력에 시간 정보가 명시된 EC2 항목만): "jhpark의 inf2.24xlarge 3대가 1대 평균 3시간 가동"
-- 항목별 라인 출력, 들여쓰기 나열, 헤더-디테일 형식 일체 금지 (산문으로만)
-- "한 프로젝트", "ML 워크로드", "학습 작업", "추론 작업" 등 입력에 없는 추측 단어
-- 외래어 "driver" / "cost driver" / "핵심 driver" 단어 사용 (대신 "주된 항목", "가장 큰 비중" 같은 한국어 표현, 단 "비용의 대부분" 같은 모호 양화 표현은 % 로 대체)
-- 입력에 사용된 시스템 라벨/구분자를 출력에 노출 금지:
-  "관찰된 신호", "관찰된 신호에서는", "신호에 따르면", "[동일 사용자]", "[페이스]", "[묶음]",
-  "===", "▸", "어제 비용 상위", "현황 raw", "월간 맥락" 같은 입력 섹션 이름 그대로 인용 금지.
-  대신 자연스러운 한국어로 풀어서 서술.
-- 부정 진술 / 우회 부정 진술 절대 출력 금지. 다음은 모두 금지:
-  • "특이사항 없음" / "특이사항은 없습니다"
-  • "신규는 없습니다" / "신규로 등장한 것은 없습니다"
-  • "이번 달 들어 신규로 등장한 것은 없습니다"
-  • "새로 비용이 발생한 서비스는 없습니다"
-  • "특별한 신호는 없습니다"
-  • 그 외 "(신규/새로/처음/특이) ... 없습니다/없음/없으며" 패턴 전부
-  → 다룰 것이 없으면 그 화제를 꺼내지 말고 **문단 자체를 통째로 생략**.
-  → "이번 달 들어 ~" 같은 도입어를 시작했다가 부정문으로 끝내는 것도 금지.
-- "특이사항으로 ~" 표현 자체 출력 금지. 도입어가 필요하면 "이번 달 들어 ~", "한편 ~", "또한 ~" 사용.
-- "신규 발생 항목" / "발생 항목" / "신규 항목" / "등장한 것" 같은 어색한 명사구 출력 금지.
-  → "**것**" 대신 반드시 구체 명사 사용 ("**서비스**", "**비용 항목**", "**리소스**").
-  → "신규로 비용이 발생한 서비스" / "이번 달 처음 등장한 서비스" / "새로 비용이 발생한 서비스" 식으로
-    풀어 서술.
-
-=== 표현 가이드 ===
-
-- "(생성자 미상)" 라벨이 입력에 보이면 → "**태그 없는** {리소스명}" 으로 변환
-  (예: "태그 없는 m5.8xlarge 10대"). "(생성자 미상)" 단어 출력 금지.
-- 데이터 전송, CloudWatch 등 IAM agnostic 항목은 IAM 이름 빼고 서술
-  (예: "us-west-2 데이터 전송")
-- 리전 표기는 입력의 영문 코드 그대로 노출. "미국 서부", "서울" 같은 한글 치환 금지.
-  ✅ "us-west-2 데이터 전송", "swjeong의 us-west-2 m5.8xlarge"
-  ❌ "미국 서부 데이터 전송", "swjeong의 미국 서부 m5.8xlarge"
-- 인스턴스/볼륨/스냅샷 등 개수가 의미 있는 항목만 "N대", "N개" 표기
-- 같은 서비스에 IAM User 여러 명이면 큰 순으로 1~2명만 언급
-- 단, 묶음 패턴(같은 인스턴스 타입이 분산)이 입력 신호로 들어왔다면 묶어서 표현
-
-=== 출력 예시 (이 텍스트 자체는 출력 금지) ===
-
-[입력]
-어제(2026-05-08) AWS 비용  $126.14
-이번 달 8일 동안 $3,983.00 사용.
-
-=== 어제 비용 분석 raw ===
-EC2  $111.00  ▸ 어제의 88%
-    swjeong: us-west-2 inf2.24xlarge 온디맨드 인스턴스 ×1개 1대 평균 8시간  $53.00 (48%)
-    jhpark: us-west-2 inf2.24xlarge 온디맨드 인스턴스 ×3개 1대 평균 1시간  $22.00 (20%)
-    mhsong: us-west-2 m5.8xlarge 온디맨드 인스턴스 ×5개 1대 평균 30분  $18.00 (16%)
-S3  $9.00  ▸ 어제의 7%
-    swjeong: us-west-2 S3 스토리지  $3.00 (33%)
-    mhsong: us-west-2 S3 스토리지  $2.00 (22%)
-EKS  $2.00  ▸ 어제의 2%
-Bedrock  $1.00  ▸ 어제의 1%
-
-=== 어제 관찰된 신호 ===
-- [EC2 페이스] 이번 달 누계 $3,432.00 / 일평균 $429.00 / 어제 $111.00 (일평균의 26%) — 평소보다 낮은 흐름
-- [EC2] us-west-2 inf2.24xlarge 온디맨드 인스턴스 총 4대 ($75.00) — swjeong 1대, jhpark 3대
-
-=== 이번 달 누계 분석 raw ===
-EC2  $3,432.00  ▸ 이번 달 누계의 86.0%  일평균 $429.00 수준
-S3  $310.00  ▸ 이번 달 누계의 7.8%  일평균 $39.00 수준
-EKS  $145.00  ▸ 이번 달 누계의 3.6%  일평균 $18.00 수준
-Bedrock  $96.00  ▸ 이번 달 누계의 2.4%  일평균 $12.00 수준
-
-[모범 출력 — Top 사용자 / 신규 발생은 Python 측에서 별도 출력되므로 절대 포함하지 말 것]
-어제(2026-05-08) AWS 비용은 $126.14였습니다. 이번 달 8일 동안 $3,983을 사용했습니다.
-
-■ 어제 비용 분석
-어제 비용은 EC2가 88%($111)로 가장 큰 비중을 차지했습니다. 그 안에서는 swjeong의 us-west-2 inf2.24xlarge 1대($53, 48%)가 1대 평균 8시간 가동되어 가장 큰 비중을 만들었고, jhpark의 inf2.24xlarge 3대($22, 20%)가 1대 평균 1시간 가동되어 다음으로 큰 비중을 차지했으며, mhsong의 m5.8xlarge 5대($18, 16%)도 1대 평균 30분 가동되어 일부를 차지합니다. EC2는 이번 달 일평균 $429 수준으로 발생 중이며 어제 $111은 평소보다 낮은 흐름입니다. S3는 어제 $9가 발생했으며 swjeong의 us-west-2 스토리지($3, 33%)와 mhsong의 스토리지($2, 22%)가 주된 항목입니다. 그 외 EKS $2, Bedrock $1 등 합쳐 약 $3가 함께 발생했습니다.
-
-■ 이번 달 누계 분석
-EC2 $3,432 (이번 달 누계의 86.0%, 일평균 $429 수준)가 가장 큰 비중을 차지합니다. 이외에 S3 $310 (이번 달 누계의 7.8%, 일평균 $39 수준), EKS $145 (이번 달 누계의 3.6%, 일평균 $18 수준), Bedrock $96 (이번 달 누계의 2.4%, 일평균 $12 수준)입니다.
-
-(여기서 출력 끝 — 그 뒤 "▸ 이번 달 Top..." / "이번 달 들어 ... 처음 등장" 등은 일체 작성 금지. Python이 추가함.)
-"""
-
-
-# 서비스명 단축 — Python에서 미리 처리해 LLM에 전달
-from ..utils.blocks import SVC_SHORT as _SVC_SHORT, short_service as _short_service  # noqa: E402  (리포트 표와 같은 짧은 이름을 쓴다)
-
-
-def _format_breakdown_line(d: dict) -> str:
-    """
-    Q14 / Q15 의 한 (IAM User × usage_type) 행을 LLM 입력 라인으로 포맷.
-
-    "(생성자 미상)" 라벨 회피:
-      - IAM agnostic usage_type (데이터 전송, CloudWatch 등) → IAM 정보 없이 usage_human만
-      - 그 외 IAM 비어 있음 → "태그 없는 {usage_human}" (LLM이 그대로 사용)
-      - IAM 있음 → "{iam}: {usage_human}"
-
-    카운트:
-      - countable usage_type (BoxUsage, SpotUsage, VolumeUsage, ...) 만 ×N개 표기
-
-    사용 시간:
-      - hourly usage_type (BoxUsage/SpotUsage/NAT Gateway 등) 만 표기
-      - usage_amount 합산을 인스턴스 수로 나눠 "1대 평균 N시간" 형태로 노출
-        (합산 단독은 24시간 초과 값이 나와 사용자에게 직관적이지 않음)
-      - 평균 ≥ 22시간이면 "풀 가동", 미만이면 평균 시간 표시
-    """
-    iam         = d.get('iam_user', '') or ''
-    usage_type  = d.get('usage_type', '') or ''
-    usage_human = d.get('usage_human', '') or usage_type
-    count       = int(d.get('count', 1) or 1)
-    hours       = float(d.get('usage_hours', 0) or 0)
-
-    count_str = f" ×{count}개" if (count > 1 and _is_countable(usage_type)) else ''
-
-    hours_str = ''
-    if hours > 0 and _is_hourly(usage_type):
-        avg_hours = hours / count if count > 0 else hours
-        if avg_hours >= 22:
-            hours_str = ' 풀 가동'
-        elif avg_hours >= 1:
-            hours_str = f' 1대 평균 {avg_hours:.0f}시간'
-        else:
-            # 1시간 미만 — 분 단위로 표현
-            avg_minutes = avg_hours * 60
-            hours_str = f' 1대 평균 {avg_minutes:.0f}분'
-
-    suffix = count_str + hours_str
-
-    if not iam:
-        if _is_iam_agnostic(usage_type):
-            return f"{usage_human}{suffix}"
-        return f"태그 없는 {usage_human}{suffix}"
-    return f"{iam}: {usage_human}{suffix}"
-
-
-def _fmt_top_services(rows: list, d1_total: float) -> str:
-    """
-    Q14 결과 → LLM 입력 텍스트.
-    각 서비스 헤더에 어제 총비용 대비 비중(%) 포함.
-    각 IAM × 타입 라인에 해당 서비스 비용 대비 비중(%)을 함께 표기.
-
-    LLM 입력 라인 형식 예:
-        EC2  $111.00  ▸ 어제의 88%
-            swjeong: ... inf2.24xlarge ×1개 1대 평균 8시간  $53.00 (47%)
-    위와 같이 IAM × 타입 라인 끝의 (X%)는 **상위 서비스 헤더 비중과 같은 맥락**.
-    LLM은 이 % 값을 "($53, 47%)" 처럼 금액과 함께 그대로 옮긴다.
-    """
-    if not rows:
-        return '(없음)'
-    blocks = []
-    for svc in rows:
-        short = _SVC_SHORT.get(svc['service'], svc['service'])
-        svc_cost = svc['cost_d1']
-        share = (svc_cost / d1_total * 100) if d1_total > 0 else 0
-        header = f"{short}  ${svc_cost:,.2f}  ▸ 어제의 {share:.0f}%"
-        lines = []
-        for d in svc.get('breakdowns', []):
-            if d.get('cost_d1', 0) < 1.0:
-                continue
-            line = _format_breakdown_line(d)
-            sub_share = (d['cost_d1'] / svc_cost * 100) if svc_cost > 0 else 0
-            lines.append(
-                f"    {line}  ${d['cost_d1']:,.2f} ({sub_share:.0f}%)"
-            )
-        if lines:
-            blocks.append(header + '\n' + '\n'.join(lines))
-        else:
-            blocks.append(header)
-    return '\n'.join(blocks)
-
-
-def _fmt_mtd_breakdown(service_mtd: dict, mtd_total: float, mtd_days_elapsed: int) -> str:
-    """
-    Q16 결과 → LLM 입력 텍스트 (이번 달 누계 섹션).
-    서비스별 MTD 누계, 누계 대비 비중(%), 일평균을 함께 표기.
-
-    "일평균 $X 수준" 형식으로 출력 — LLM이 "수준" 단어를 한글로 잘못 옮기지 않도록
-    입력에 직접 명시 (Nova Micro의 한글 typo 방어).
-
-    Returns:
-        예) "EC2  $3,432.00  ▸ 이번 달 누계의 86.0%  일평균 $429.00 수준"
-    """
-    if not service_mtd or mtd_total <= 0:
-        return '(없음)'
-    sorted_svcs = sorted(service_mtd.items(), key=lambda x: x[1], reverse=True)[:5]
-    lines = []
-    for service, mtd in sorted_svcs:
-        if mtd < 0.01:
-            continue
-        short = _SVC_SHORT.get(service, service)
-        share = (mtd / mtd_total * 100) if mtd_total > 0 else 0
-        daily_avg = (mtd / mtd_days_elapsed) if mtd_days_elapsed > 0 else 0
-        lines.append(
-            f"{short}  ${mtd:,.2f}  ▸ 이번 달 누계의 {share:.1f}%  일평균 ${daily_avg:,.2f} 수준"
-        )
-    return '\n'.join(lines) if lines else '(없음)'
+from ..utils.blocks import short_service as _short_service  # noqa: E402  (리포트 표와 같은 짧은 이름을 쓴다)
 
 
 # ---------------------------------------------------------------------------
-# Slack 출력용 결정론 렌더러 (LLM 미경유)
+# 이번 달 사용자 Top N — 구조 데이터를 그대로 옮기는 목록이라 Python 이 직접 그린다
 # ---------------------------------------------------------------------------
-#
-# Top 사용자 / 신규 발생은 구조 데이터를 그대로 매핑하면 되는 항목이므로
-# LLM에 맡기지 않는다. Nova Micro 같은 작은 모델은 "입력 N개를 그대로 N개로
-# 출력하라" 류 카운팅 제약을 흔히 어겨 Top3/Top4 잘림, 통째로 누락 같은
-# 사고를 낸다. Python에서 직접 렌더링하면 100% 일관된 출력이 보장된다.
 
 _TOP_USER_BREAKDOWNS = 3   # 사용자 한 명당 보여 줄 항목 수. 넘치면 "외 N건".
 
@@ -1196,315 +832,24 @@ def format_top_users_section_for_slack(top_users_mtd: list, mtd_total: float) ->
     return '\n'.join(lines)
 
 
-def format_new_costs_section_for_slack(new_costs: list, top_services: list) -> str:
-    """
-    Q15 결과 → Slack 출력 문자열 (결정론).
-
-    어제 ≥ _NEW_COST_THRESHOLD ($10 기본) 로 새로 등장한 (service, IAM, usage_type) 조합만 노출.
-    [신규 서비스] 라벨은 그 서비스가 어제 Top N에 없을 때, [신규 조합]은 있을 때.
-
-    출력 형식:
-        *🆕 이번 달 신규 발생*  (어제 $10 이상)
-        • `신규 서비스` *EKS $12.40*  —  mhsong: us-west-2 EKS 클러스터 운영 시간
-        • `신규 조합` *EC2 $53.00*  —  swjeong: us-west-2 inf2.24xlarge 온디맨드 인스턴스 ×1개 1대 평균 8시간
-
-    Args:
-        new_costs:     fetch_month_new_costs 반환값
-        top_services:  어제 Top N 서비스 (라벨 분류용)
-
-    Returns:
-        섹션 문자열. 데이터 없으면 빈 문자열.
-    """
-    if not new_costs:
-        return ''
-
-    top_service_names = {svc['service'] for svc in (top_services or [])}
-
-    lines = [f"*🆕 이번 달 신규 발생*  (어제 ${_NEW_COST_THRESHOLD:.0f} 이상)"]
-    for r in new_costs:
-        short     = _SVC_SHORT.get(r['service'], r['service'])
-        item_line = _format_breakdown_line(r)
-        label     = '신규 조합' if r['service'] in top_service_names else '신규 서비스'
-        lines.append(f"• `{label}` *{short} ${r['cost_d1']:,.2f}*  —  {item_line}")
-    return '\n'.join(lines)
-
-
-# ---------------------------------------------------------------------------
-# 그룹 묶음 / 패턴 신호 계산
-# ---------------------------------------------------------------------------
-#
-# LLM 입력에 미리 계산해 넣을 신호들 — LLM이 직접 추론하지 않도록 사실 기반으로 제공.
-# 모든 신호는 "단정"이 아니라 "관찰된 사실"로만 표현됨.
-
-def _detect_signals(
-    top_services: list,
-    d1_total: float,
-    service_mtd: dict = None,
-    mtd_days_elapsed: int = 0,
-) -> list:
-    """
-    Q14 + Q16 데이터에서 LLM이 단독 추론하기 어려운 패턴/위험/페이스 신호를
-    사실 기반으로 추출. 단정 표현 없음.
-
-    반환되는 신호 종류:
-        [페이스]      서비스별 이번 달 누계 / 일평균 / 어제 비중 — "지속" 판단 근거
-        [묶음]        같은 (서비스, usage_human) 안에서 IAM 분포
-        [동일 사용자]  같은 IAM이 여러 서비스에 등장
-    """
-    signals = []
-    if not top_services or d1_total <= 0:
-        return signals
-
-    # 0) 서비스별 페이스 — Q14 어제 Top + Q16 MTD 누계로 "지속/돌발" 판단 근거
-    #    흐름 라벨을 Python에서 직접 계산해 LLM이 임의 해석하지 않도록 한다.
-    if service_mtd and mtd_days_elapsed >= 2:
-        for svc in top_services:
-            mtd = service_mtd.get(svc['service'], 0.0)
-            if mtd <= 0.01:
-                continue
-            short     = _SVC_SHORT.get(svc['service'], svc['service'])
-            daily_avg = mtd / mtd_days_elapsed
-            ratio_pct = (svc['cost_d1'] / daily_avg * 100) if daily_avg > 0 else 0
-
-            if ratio_pct < 80:
-                flow_label = '평소보다 낮은 흐름'
-            elif ratio_pct <= 120:
-                flow_label = '평소 수준'
-            else:
-                flow_label = '평소보다 높은 흐름'
-
-            signals.append(
-                f"[{short} 페이스] 이번 달 누계 ${mtd:,.2f} / 일평균 ${daily_avg:,.2f} / "
-                f"어제 ${svc['cost_d1']:,.2f} (일평균의 {ratio_pct:.0f}%) — {flow_label}"
-            )
-
-    # 1) 인스턴스 타입 묶음 — 같은 (service, usage_human) 안에 여러 행이 있는지
-    type_groups = defaultdict(list)
-    for svc in top_services:
-        for d in svc.get('breakdowns', []):
-            if d.get('cost_d1', 0) < 1.0:
-                continue
-            key = (svc['service'], d.get('usage_human', ''))
-            type_groups[key].append(d)
-
-    for (service, usage_human), entries in type_groups.items():
-        if len(entries) < 2:
-            continue
-        if not _is_countable(entries[0].get('usage_type', '')):
-            continue
-        total_cost  = sum(e['cost_d1'] for e in entries)
-        total_count = sum(e.get('count', 0) for e in entries)
-        if total_count < 2:
-            continue
-        short = _SVC_SHORT.get(service, service)
-        parts = []
-        for e in sorted(entries, key=lambda x: x['cost_d1'], reverse=True):
-            iam = e.get('iam_user') or '태그 없음'
-            parts.append(f"{iam} {e.get('count', 0)}대")
-        parts_str = ', '.join(parts)
-        signals.append(
-            f"[{short}] {usage_human} 총 {total_count}대 (${total_cost:,.2f}) — {parts_str}"
-        )
-
-    # 2) 멀티 서비스 IAM — 같은 IAM이 2개 이상 서비스에 비용 ≥ $1로 등장
-    iam_services = defaultdict(lambda: {'services': set(), 'cost': 0.0})
-    for svc in top_services:
-        for d in svc.get('breakdowns', []):
-            iam = d.get('iam_user', '')
-            if not iam:
-                continue
-            if d.get('cost_d1', 0) < 1.0:
-                continue
-            iam_services[iam]['services'].add(_SVC_SHORT.get(svc['service'], svc['service']))
-            iam_services[iam]['cost'] += d.get('cost_d1', 0)
-    for iam, info in iam_services.items():
-        if len(info['services']) >= 2:
-            svc_list = ', '.join(sorted(info['services']))
-            signals.append(
-                f"[동일 사용자] {iam}이 {svc_list}에 걸쳐 ${info['cost']:,.2f} 발생"
-            )
-
-    return signals
-
-
-def _fmt_signals(signals: list) -> str:
-    if not signals:
-        return '(특이 사항 없음)'
-    return '\n'.join(f"- {s}" for s in signals)
-
-
-def _calc_pace_context(
-    d1_total: float, mtd_total: float, mtd_days_elapsed: int,
-) -> str:
-    """
-    어제 비용이 이번 달 페이스 대비 어떤 위치인지 사실로만 표현.
-    "이상치"·"평균보다 X% 큼" 같은 단정 표현 금지 — LLM이 자연어로 가공.
-    """
-    if mtd_days_elapsed < 1 or mtd_total <= 0:
-        return '(이번 달 페이스 데이터 없음)'
-
-    daily_avg = mtd_total / mtd_days_elapsed
-    return f"이번 달 일평균: ${daily_avg:,.2f}"
-
-
-# ---------------------------------------------------------------------------
-# LLM 입력 메시지 구성
-# ---------------------------------------------------------------------------
-
-def _build_user_message(
-    d1_date: date,
-    d1_total: float,
-    top_services: list,
-    mtd_total: float,
-    mtd_days_elapsed: int,
-    service_mtd: dict = None,
-) -> str:
-    """
-    LLM 입력 메시지.
-
-    LLM에 raw 데이터 + 미리 계산된 그룹/패턴/페이스 신호를 같이 전달한다.
-    LLM은 이 데이터를 바탕으로 "어제 비용 분석" + "이번 달 누계 분석" 산문 요약만 생성.
-    Top 사용자 / 신규 발생은 Python에서 결정론적으로 렌더링하므로 LLM에 넣지 않는다.
-    """
-    top_text       = _fmt_top_services(top_services, d1_total)
-    mtd_break_text = _fmt_mtd_breakdown(service_mtd or {}, mtd_total, mtd_days_elapsed)
-    signals        = _detect_signals(
-        top_services, d1_total,
-        service_mtd=service_mtd, mtd_days_elapsed=mtd_days_elapsed,
-    )
-    signals_text   = _fmt_signals(signals)
-
-    if mtd_days_elapsed >= 1 and mtd_total > 0:
-        mtd_line = f"이번 달 {mtd_days_elapsed}일 동안 ${mtd_total:,.2f} 사용."
-    else:
-        mtd_line = "이번 달 누계 데이터 없음."
-
-    monthly_block = mtd_line
-
-    # Top 사용자 / 신규 발생은 LLM에 넣지 않는다 — Python에서 직접 렌더링하므로
-    # 입력에서 빠져야 LLM이 임의로 비슷한 섹션을 만들거나 잘라내는 사고가 없다.
-    return f"""어제({d1_date}) AWS 비용  ${d1_total:,.2f}
-{monthly_block}
-
-=== 어제 비용 분석 raw ===
-{top_text}
-
-=== 어제 관찰된 신호 ===
-{signals_text}
-
-=== 이번 달 누계 분석 raw ===
-{mtd_break_text}
-
-위 입력만을 사용해 시스템 지시에 따라 2섹션 한국어 보고를 작성하세요."""
-
-
-# ---------------------------------------------------------------------------
-# Bedrock Nova 호출
-# ---------------------------------------------------------------------------
-
-def summarize(
-    d1_date: date,
-    d1_total: float,
-    top_services: list,
-    mtd_total: float,
-    mtd_days_elapsed: int,
-    service_mtd: dict = None,
-) -> str:
-    """
-    Nova Lite에 비용 요약 요청.
-
-    Bedrock 호출 실패 시 예외를 그대로 raise한다. 호출자(collect_all)가
-    이를 잡아 fallback 텍스트를 만들고 예외 객체는 llm_error로 보관한다.
-    """
-    user_message = _build_user_message(
-        d1_date=d1_date,
-        d1_total=d1_total,
-        top_services=top_services,
-        mtd_total=mtd_total,
-        mtd_days_elapsed=mtd_days_elapsed,
-        service_mtd=service_mtd,
-    )
-    bedrock = boto3.client('bedrock-runtime', region_name=_BEDROCK_REGION)
-    body = json.dumps({
-        'system':   [{'text': _SYSTEM_PROMPT}],
-        'messages': [{'role': 'user', 'content': [{'text': user_message}]}],
-        'inferenceConfig': {
-            # 출력 토큰은 5,000 까지 허용 (Nova Micro 시절 상한 그대로) — 2섹션 보고가 잘리지 않도록.
-            'max_new_tokens': 5000,
-            'temperature': 0,
-        },
-    })
-    resp   = bedrock.invoke_model(
-        modelId=_BEDROCK_MODEL_ID,
-        body=body,
-        contentType='application/json',
-        accept='application/json',
-    )
-    result = json.loads(resp['body'].read())
-    text   = result['output']['message']['content'][0]['text'].strip()
-    text   = re.sub(r'^#{1,6}\s+', '', text, flags=re.MULTILINE)
-
-    # 어색한 부정 진술 / 시스템 용어 노출이 LLM 출력에 들어왔을 경우 자동 제거.
-    # 시스템 프롬프트에 금지를 명시했으나 LLM이 어길 수 있으므로 방어적 후처리.
-    # 한 줄 단위로 매칭 — 해당 줄 전체 삭제.
-    bad_line_patterns = [
-        # 부정 진술 — "신규/새로/처음 + 없" 조합이면 줄 어디든 매칭, 줄 전체 삭제
-        r'^.*(?:신규|새로\s*비용|새로\s*발생|새로\s*등장|처음\s*등장|처음\s*발생).*없(?:습니다|음|으며|었습니다|었음).*$',
-        # "특이사항 ~" 도입어 + 부정 진술
-        r'^.*특이사항(?:으로|은)?.*없(?:습니다|음|으며).*$',
-        r'^\s*특이사항\s*없음\.?\s*$',
-        # 시스템 라벨 노출 — "관찰된 신호" 뒤 어떤 조사·동사가 와도 매칭
-        r'^.*관찰된\s*신호.*$',
-        r'^.*\[동일\s*사용자\].*$',
-        r'^.*\[페이스\].*$',
-        r'^.*\[묶음\].*$',
-        # 어색한 명사구
-        r'^.*(?:신규|발생)\s*항목(?:이|은|으로)?\s*없(?:습니다|음).*$',
-        # LLM이 Python 전용 영역(Top 사용자 / 신규 발생)을 흉내 내는 경우 차단.
-        # Python 측에서 결정론적으로 따로 출력하므로 LLM 본문에 새어 나오면 중복.
-        r'^\s*▸\s*이번\s*달\s*Top\s*\d+\s*사용자.*$',
-        r'^\s*▸\s*이번\s*달\s*신규\s*발생.*$',
-        r'^\s*•\s+.*\(이번\s*달\s*누계의.*\).*$',           # • <user> — $X (이번 달 누계의 ...) 패턴
-        r'^\s*•\s+\[신규\s*(?:서비스|조합)\].*$',           # • [신규 서비스/조합] ... 패턴
-        r'^.*이번\s*달\s*들어.*(?:처음\s*(?:등장|발생|비용)|새로\s*(?:등장|비용\s*발생)).*$',
-    ]
-    for pat in bad_line_patterns:
-        text = re.sub(pat, '', text, flags=re.MULTILINE)
-
-    # 한글 typo 방어 — Nova Micro가 "수준" 을 "수줤"·"수즌" 등으로 잘못 출력하는 경우.
-    # 입력 라인에 "$N 수준" 형식이 들어가지만 LLM이 한글 자모를 잘못 합치는 케이스 방어.
-    text = re.sub(r'(\$[\d,\.]+)\s*(수줤|수즌|숮준|수즁)', r'\1 수준', text)
-
-    # 가독성: 한 문단 안에서 마침표 뒤 다음 문장 시작 글자가 오면 줄 바꿈 삽입.
-    # - "~다. 그 안에서는" → "~다.\n그 안에서는"  (호흡 끊음)
-    # - "$229.53은" 같은 숫자 안의 마침표는 다음에 공백이 없어 영향 없음
-    # - "$5.40를" 도 매칭 안 됨 (마침표 다음이 공백+글자가 아님)
-    # - "kernel-fusion-benchmark" 같은 영어 소문자 시작 문장도 잡도록 a-z 포함
-    text = re.sub(r'\. ([가-힣a-zA-Z$])', r'.\n\1', text)
-
-    # 연속된 빈 줄을 한 줄로 정리
-    text = re.sub(r'\n{3,}', '\n\n', text)
-
-    return text.strip()
-
-
 # ---------------------------------------------------------------------------
 # 일괄 수집 진입점
 # ---------------------------------------------------------------------------
 
 def collect_all(d1_date: date) -> dict:
     """
-    Athena 쿼리 + Nova Lite 요약 일괄 수집.
+    Athena 쿼리 → 사실 목록 → 모델 해석까지 한 번에 수집.
 
-    LLM 입력으로 사용:
-        Q14  fetch_top_services_with_breakdown    — 어제 절대값 Top + IAM 분해
+    사실 목록(insights.build_facts)의 재료:
+        Q10  fetch_usage_type_diff                — 그제 대비 변동 원인
+        Q11  fetch_resource_diff                  — 변동 항목의 주인
+        Q14  fetch_top_services_with_breakdown    — 어제 비용 구성 + IAM 분해
         Q15  fetch_month_new_costs                — 이번 달 신규 발생
         Q16  fetch_service_mtd_breakdown          — 서비스별 MTD pace
-        Q17  fetch_mtd_top_users_with_breakdown   — 이번 달 누계 Top 사용자 + 서비스 분해
+        Q17  fetch_mtd_top_users_with_breakdown   — 이번 달 누계 Top 사용자
         MTD  fetch_mtd_total_cur                  — 이번 달 누계
 
-    Slack 테이블 raw 데이터로만 사용 (LLM 미입력):
-        Q9, Q10, Q11
+    Q9 · Q10 · Q11 은 스레드의 변화 표로도 그대로 나간다.
 
     Returns:
         {
@@ -1521,7 +866,8 @@ def collect_all(d1_date: date) -> dict:
             'top_users_mtd':     list,   # Q17
             'mtd_total':         float,
             'mtd_days_elapsed':  int,
-            'summary':           str,
+            'facts':             dict,   # insights.build_facts — 화면과 모델이 같이 쓰는 사실
+            'narrative':         dict,   # {'headline', 'points', 'by_model'}
             'llm_error':         Exception | None,  # Bedrock 호출 실패 시 잡힌 예외
             'data_source':       'CUR' | 'CE',
             'fallback_reason':   str | None,        # CE 로 대체한 이유 (CUR 이면 None)
@@ -1565,27 +911,20 @@ def collect_all(d1_date: date) -> dict:
     mtd_total       = raw['mtd_total']
     mtd_days_elapsed = d1_date.day
 
-    # LLM 호출 실패 시 메인 메시지 발송은 fallback 텍스트로 진행하되,
-    # 잡은 예외 객체를 llm_error 로 보관해 호출자(send_main3_report)가
-    # 발송 후 별도 에러 알림을 만들 수 있도록 한다.
+    # 사실은 Python 이 뽑고(insights.build_facts), 모델은 한 줄 결론과 해석만 쓴다.
+    # 모델 호출이 실패해도 사실 목록과 Python 이 만든 결론으로 리포트는 나가고,
+    # 잡은 예외는 llm_error 로 보관해 호출자(send_main3_report)가 발송 뒤 알림을 올린다.
+    from . import insights
+    facts = insights.build_facts(raw, d1_date)
     llm_error = None
     try:
-        summary = summarize(
-            d1_date=d1_date,
-            d1_total=d1_total,
-            top_services=top_services,
-            mtd_total=mtd_total,
-            mtd_days_elapsed=mtd_days_elapsed,
-            service_mtd=service_mtd,
-        )
+        narrative = insights.narrate(facts)
     except Exception as e:
         log.error("Bedrock 호출 실패: %s", e)
-        summary   = f"LLM 분석 실패 (Bedrock 오류). 어제 총비용 ${d1_total:,.2f}."
+        narrative = {'headline': insights.fallback_headline(facts), 'points': [], 'by_model': False}
         llm_error = e
 
-    # Top 사용자 / 신규 발생은 결정론적으로 렌더링 — LLM이 카운트를 흔드는 사고 회피.
     top_users_section = format_top_users_section_for_slack(top_users_mtd, mtd_total)
-    new_costs_section = format_new_costs_section_for_slack(new_costs, top_services)
 
     return {
         'd1_date':           d1_date,
@@ -1601,9 +940,9 @@ def collect_all(d1_date: date) -> dict:
         'top_users_mtd':     top_users_mtd,
         'mtd_total':         mtd_total,
         'mtd_days_elapsed':  mtd_days_elapsed,
-        'summary':           summary,
+        'facts':             facts,
+        'narrative':         narrative,
         'top_users_section': top_users_section,
-        'new_costs_section': new_costs_section,
         'llm_error':         llm_error,
         'data_source':       'CE' if fallback_reason else 'CUR',
         'fallback_reason':   fallback_reason,

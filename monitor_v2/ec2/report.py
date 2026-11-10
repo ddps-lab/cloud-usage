@@ -13,7 +13,6 @@ Main 2 메시지 (EC2 전용) + 스레드 3개를 Block Kit으로 순차 발송�
     ACCOUNT_NAME: AWS 계정 별칭 (표시용)
 """
 
-import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
@@ -150,20 +149,20 @@ def _generate_spot_ai_summary(
         return ''
 
     try:
+        # Converse API 는 모델 계열과 무관하게 같은 요청 형식을 쓴다 (Nova · Claude · 그 외).
         bedrock = boto3.client('bedrock-runtime', region_name=_BEDROCK_REGION)
-        body    = json.dumps({
-            'system':   [{'text': _SPOT_SYSTEM_PROMPT}],
-            'messages': [{'role': 'user', 'content': [{'text': user_message}]}],
-            'inferenceConfig': {'max_new_tokens': 800, 'temperature': 0},
-        })
-        resp   = bedrock.invoke_model(
+        config  = {'maxTokens': 800}
+        if 'anthropic' not in _BEDROCK_MODEL_ID:      # Anthropic 모델은 temperature 를 받지 않는다
+            config['temperature'] = 0
+        resp = bedrock.converse(
             modelId=_BEDROCK_MODEL_ID,
-            body=body,
-            contentType='application/json',
-            accept='application/json',
+            system=[{'text': _SPOT_SYSTEM_PROMPT}],
+            messages=[{'role': 'user', 'content': [{'text': user_message}]}],
+            inferenceConfig=config,
         )
-        result = json.loads(resp['body'].read())
-        return result['output']['message']['content'][0]['text'].strip()
+        # 모델에 따라 text 앞에 다른 종류의 블록이 올 수 있어 text 블록만 모은다.
+        parts = resp['output']['message']['content']
+        return ''.join(p['text'] for p in parts if 'text' in p).strip()
 
     except Exception as e:
         log.error("Spot AI 요약 Bedrock 호출 실패: %s", e)

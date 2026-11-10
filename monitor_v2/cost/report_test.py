@@ -19,6 +19,7 @@ os.environ.setdefault('SLACK_BOT_TOKEN', 'not-a-real-token')
 os.environ.setdefault('SLACK_CHANNEL_ID', 'C000000000')
 
 from monitor_v2.cost.report import _build_main1, _build_thread1, _build_thread2, _build_thread3  # noqa: E402
+from monitor_v2.cost import insights  # noqa: E402
 from monitor_v2.cost.report_analysis import _build_main3, _build_main3_thread  # noqa: E402
 from monitor_v2.ec2.report import _build_main2  # noqa: E402
 from monitor_v2.utils.blocks import short_creator, short_service  # noqa: E402
@@ -45,14 +46,26 @@ def test_threads_have_no_forecast_rows_or_columns():
     assert '예상' not in text and '예측' not in text
 
 
-def test_main3_has_no_month_end_field():
-    analysis = {
-        'd1_date': D1, 'd1_total': 9.58, 'summary': '요약',
-        'service_rows': [], 'usage_type_rows': [], 'resource_rows': [],
-        'mtd_total': 81.24, 'mtd_days_elapsed': 4,
+RAW = {
+    'd1_total': 9.58, 'd2_total': 11.90, 'mtd_total': 81.24,
+    'service_rows': [], 'usage_type_rows': [], 'resource_rows': [],
+    'top_services': [], 'new_costs': [], 'service_mtd': {}, 'top_users_mtd': [],
+}
+
+
+def _analysis(**raw):
+    data = {**RAW, **raw}
+    return {
+        'd1_date': D1, **data,
+        'facts': insights.build_facts(data, D1),
+        'narrative': {'headline': '요약', 'points': [], 'by_model': True},
+        'mtd_days_elapsed': 4,
     }
-    text = _text(_build_main3(analysis))
-    assert '이번 달 누계' in text and '4일 경과' in text
+
+
+def test_main3_has_no_month_end_field():
+    text = _text(_build_main3(_analysis()))
+    assert '누계 $81.24' in text and '일평균 $20.31' in text
     assert '예상' not in text and '예측' not in text
 
 
@@ -122,18 +135,15 @@ def test_main2_is_compact():
 
 
 def test_main3_tables_live_in_thread():
-    analysis = {
-        'd1_date': D1, 'd1_total': 9.58, 'summary': '요약',
-        'service_rows': [{'service': EC2_LONG, 'cost_d1': 9.58, 'cost_d2': 11.90, 'diff': -2.32}],
-        'usage_type_rows': [],
-        'resource_rows': [{
+    analysis = _analysis(
+        service_rows=[{'service': EC2_LONG, 'cost_d1': 9.58, 'cost_d2': 11.90, 'diff': -2.32}],
+        resource_rows=[{
             'service': EKS_LONG, 'usage_type': 'USW2-AmazonEKS-Hours:perCluster',
             'resource_id': 'arn:aws:eks:us-west-2:123456789012:cluster/hyperun',
             'iam_user': f'{EC2_LONG} - USW2-EBS:VolumeUsage.gp3',
             'cost_d1': 1.32, 'cost_d2': 2.40, 'diff': -1.08,
         }],
-        'mtd_total': 81.24, 'mtd_days_elapsed': 4,
-    }
+    )
     assert not _tables(_build_main3(analysis))
     thread = _build_main3_thread(analysis)
     text = _text(thread)
