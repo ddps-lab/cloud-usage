@@ -10,7 +10,7 @@ Main 4 메시지 + 스레드 3개를 Block Kit으로 순차 발송한다.
     4. Thread 3 — vendor 별, 그리고 일별 추이
 
 Main 1 과 같은 모양을 쓴다:
-    _header -> _section("*[ ... ]*") -> _fields_section -> _divider -> 항목별
+    _header -> _section("*...*") -> _fields_section -> _divider -> 항목별
     _section. Main 1 이 표를 쓰지 않는 이유와 같다 — 본문은 눈으로 훑는 자리이고
     표는 스레드에서 찾아보는 자리다. 그래서 여기서도 표는 스레드에만 있다.
 
@@ -123,17 +123,17 @@ def _build_main4(usage: dict, report_date: date) -> list:
                                for name, cost in vendors if cost > 0) or "_없음_"
 
     blocks = [
-        _header(f"hyperun Job Report  |  {d1_date}  |  {ACCOUNT_NAME}"),
-        _section("*[ 당일 실행 ]*"),
+        _header(f"🚀 hyperun Job Report  |  {d1_date}  |  {ACCOUNT_NAME}"),
+        _section("*당일 실행*"),
         _fields_section(run_fields),
         _divider(),
-        _section("*[ 비용 (추정) ]*"),
+        _section("*비용 (추정)*"),
         _fields_section(spend_fields),
         _divider(),
-        _section(f"*[ vendor 별  {d1_date} ]*"),
+        _section(f"*vendor 별  ·  {d1_date}*"),
         _section(vendor_line),
         _divider(),
-        _section(f"*[ Top {TOP_N} 사용자  {d1_date} ]*"),
+        _section(f"*Top {TOP_N} 사용자  ·  {d1_date}*"),
         *top_blocks,
         _divider(),
     ]
@@ -173,7 +173,7 @@ def _build_thread(title: str, buckets: list, report_date: date) -> list:
     return [
         _header(f"{title}  |  {ACCOUNT_NAME}"),
         _divider(),
-        *_table_section(f"*[ {report_date:%Y-%m} 이달 누계 ]*", _BUCKET_HEADERS,
+        *_table_section(f"*{report_date:%Y-%m} 이달 누계*", _BUCKET_HEADERS,
                         _bucket_rows(buckets)),
     ]
 
@@ -191,7 +191,7 @@ def _build_thread_days(usage: dict) -> list:
     return [
         _header(f"일별 추이  |  {ACCOUNT_NAME}"),
         _divider(),
-        *_table_section("*[ 날짜별 ]*", ["날짜", "job", "GPU Hour", "추정"], rows),
+        *_table_section("*날짜별*", ["날짜", "job", "GPU Hour", "추정"], rows),
         _context("job 이 자정을 넘기면 시간은 날짜별로 쪼개지고, job 건수는 시작한 날에 "
                  "한 번만 셉니다."),
     ]

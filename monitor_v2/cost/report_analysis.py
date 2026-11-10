@@ -1,17 +1,17 @@
 """
 monitor_v2/cost/report_analysis.py
 
-Main 3 메시지를 Slack에 발송한다.
-채널 메시지 1개 (스레드 없음).
+Main 3 메시지 + 스레드 1개를 Slack에 발송한다.
 
-구성:
-    헤더        — "AWS 비용 변화 분석 | {d1_date} | {account}"
-    요약 수치   — 어제 총비용 / 이번 달 누계(N일)
-    Q9  테이블  — 서비스별 비용 변화 Top
-    Q10 테이블  — 리소스 타입별 비용 변화 Top
-    Q11 테이블  — 리소스 ID별 비용 변화 Top
-    AI 요약     — Nova Micro 요약 텍스트
-    context     — 분석 기준 날짜 / 데이터 소스 / 모델
+메인 (한 화면에 읽히도록 글만 둔다):
+    헤더        — "🔍 AWS 비용 분석 | {d1_date} (요일) | {account}"
+    핵심 수치   — 어제 총비용 / 이번 달 누계(N일 경과)
+    AI 요약     — 요약 / 어제 비용 / 이번 달 누계 (Nova Micro)
+    Top 사용자  — 이번 달 사용자 Top N, 신규 발생 (Python 렌더링)
+    context     — 데이터 소스 / 모델
+
+스레드 (어제 vs 그제 변화 표):
+    Q9  서비스별 / Q10 사용 유형별 / Q11 리소스별
 """
 
 import os
@@ -23,28 +23,46 @@ from ..utils.blocks import (
     header as _header, section as _section, divider as _divider,
     fields_section as _fields_section, context as _context,
     table_section as _table_section,
+    short_service, short_creator, title, money, kpi,
 )
 from .analysis import collect_all
 
 ACCOUNT_NAME      = os.environ.get('ACCOUNT_NAME')
 _BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'amazon.nova-micro-v1:0')
+_RESOURCE_ID_MAX  = 36
 
 
 def _fmt_diff(v: float) -> str:
-    sign = "▲" if v >= 0 else "▼"
-    return f"{sign} {'+' if v >= 0 else ''}{v:,.2f}"
+    if abs(v) < 0.005:
+        return "–"
+    return f"▲ +${v:,.2f}" if v > 0 else f"▼ -${abs(v):,.2f}"
+
+
+def _short_resource(resource_id: str) -> str:
+    """ARN 은 마지막 토막만 남기고, 그래도 길면 앞을 자른다. (i-xxx / vol-xxx 는 그대로)"""
+    rid = resource_id or '-'
+    if rid.startswith('arn:'):
+        rid = re.split(r'[/:]', rid)[-1] or rid
+    return rid if len(rid) <= _RESOURCE_ID_MAX else '…' + rid[-(_RESOURCE_ID_MAX - 1):]
+
+
+def _creator_cell(raw) -> str:
+    """태그 없는 리소스에 붙는 '<서비스> - <usage type>' 대체 이름은 표에서 '-' 로 비운다."""
+    name = short_creator(raw) if raw else '-'
+    return '-' if name.startswith('태그 없음') else name
 
 
 def _service_rows(rows: list) -> list:
     return [
-        [r['service'], f"${r['cost_d1']:,.2f}", f"${r['cost_d2']:,.2f}", _fmt_diff(r['diff'])]
+        [short_service(r['service']), money(r['cost_d1']), money(r['cost_d2']), _fmt_diff(r['diff'])]
         for r in rows
     ] or [["(데이터 없음)", "", "", ""]]
 
 
 def _usage_type_rows(rows: list) -> list:
     return [
-        [r['service'], r['usage_type'], f"${r['cost_d1']:,.2f}", f"${r['cost_d2']:,.2f}", _fmt_diff(r['diff'])]
+        [short_service(r['service']), r['usage_type'],
+         money(r['cost_d1']), money(r['cost_d2']), _fmt_diff(r['diff'])]
         for r in rows
     ] or [["(데이터 없음)", "", "", "", ""]]
 
@@ -52,11 +70,10 @@ def _usage_type_rows(rows: list) -> list:
 def _resource_rows(rows: list, data_source: str = 'CUR') -> list:
     empty = "(Cost Explorer 는 리소스 단위 미제공)" if data_source == 'CE' else "(데이터 없음)"
     return [
-        [r['service'], r['usage_type'], r['resource_id'],
-         r.get('iam_user') or '-',
-         f"${r['cost_d1']:,.2f}", f"${r['cost_d2']:,.2f}", _fmt_diff(r['diff'])]
+        [_short_resource(r['resource_id']), r['usage_type'], _creator_cell(r.get('iam_user')),
+         money(r['cost_d1']), _fmt_diff(r['diff'])]
         for r in rows
-    ] or [[empty, "", "", "", "", "", ""]]
+    ] or [[empty, "", "", "", ""]]
 
 
 def _split_summary(summary: str) -> tuple:
@@ -97,9 +114,6 @@ def _build_main3(analysis: dict) -> list:
     d1_date           = analysis['d1_date']
     d1_total          = analysis['d1_total']
     summary           = analysis['summary']
-    service_rows      = analysis['service_rows']
-    usage_rows        = analysis['usage_type_rows']
-    resource_rows     = analysis['resource_rows']
     mtd_total         = analysis.get('mtd_total', 0.0)
     mtd_days_elapsed  = analysis.get('mtd_days_elapsed', 0)
     top_users_section = analysis.get('top_users_section', '')
@@ -107,33 +121,36 @@ def _build_main3(analysis: dict) -> list:
     data_source       = analysis.get('data_source', 'CUR')
     fallback_reason   = analysis.get('fallback_reason')
 
-    fields = [
-        f"*어제({d1_date}) 총비용*\n`${d1_total:,.2f}`",
+    kpis = [
+        kpi(f"어제 ({d1_date:%m-%d}) 총비용", money(d1_total)),
         (
-            f"*이번 달 누계 ({mtd_days_elapsed}일 경과)*\n`${mtd_total:,.2f}`"
-            if mtd_total > 0 else "*이번 달 누계*\n`데이터 없음`"
+            kpi("이번 달 누계", money(mtd_total), f"{mtd_days_elapsed}일 경과")
+            if mtd_total > 0 else kpi("이번 달 누계", "데이터 없음")
         ),
     ]
 
     opening, yesterday_body, mtd_body = _split_summary(summary)
 
-    summary_blocks = [_section("*AI 요약*")]
+    summary_blocks = []
     if opening:
-        summary_blocks.append(_section(opening))
+        summary_blocks.append(_section(f"*📝 요약*\n{opening}"))
     if yesterday_body:
-        summary_blocks.append(_section(f"*■ 어제 비용 분석*\n{yesterday_body}"))
+        summary_blocks.append(_section(f"*어제 비용*\n{yesterday_body}"))
     if mtd_body:
-        summary_blocks.append(_section(f"*■ 이번 달 누계 분석*\n{mtd_body}"))
-    if not (opening or yesterday_body or mtd_body):
+        summary_blocks.append(_section(f"*이번 달 누계*\n{mtd_body}"))
+    if not summary_blocks:
         # 분할 실패 fallback — 원문 그대로
-        summary_blocks.append(_section(summary))
+        summary_blocks.append(_section(f"*📝 요약*\n{summary}"))
 
     # Top 사용자 / 신규 발생은 Python에서 결정론적으로 렌더링한 결과.
     # LLM이 카운트를 흔들거나 통째로 누락하는 사고를 회피하기 위해 별도 블록으로 발송.
+    extra_blocks = []
     if top_users_section:
-        summary_blocks.append(_section(top_users_section))
+        extra_blocks.append(_section(top_users_section))
     if new_costs_section:
-        summary_blocks.append(_section(new_costs_section))
+        extra_blocks.append(_section(new_costs_section))
+    if extra_blocks:
+        extra_blocks.insert(0, _divider())
 
     # CE 로 대체한 날은 CUR 과 무엇이 다른지 맨 위에 적는다. 생성자 / 리소스 표가
     # 평소와 다르게 보이는 이유를 읽는 사람이 바로 알 수 있어야 한다.
@@ -146,31 +163,43 @@ def _build_main3(analysis: dict) -> list:
     source_label = "Cost Explorer (CUR 대체)" if data_source == 'CE' else "CUR"
 
     return [
-        _header(f"AWS 비용 변화 분석  |  {d1_date}  |  {ACCOUNT_NAME}"),
+        _header(title("🔍", "AWS 비용 분석", d1_date, ACCOUNT_NAME)),
         *fallback_blocks,
-        _fields_section(fields),
+        _fields_section(kpis),
         _divider(),
         *summary_blocks,
-        _divider(),
+        *extra_blocks,
+        _context(
+            f"🧵 스레드에 서비스 · 리소스별 변화 표가 있습니다.  |  "
+            f"데이터 소스: {source_label}  ·  모델: {_BEDROCK_MODEL_ID}"
+        ),
+    ]
+
+
+def _build_main3_thread(analysis: dict) -> list:
+    """어제 vs 그제 변화 표 3개. 메인 메시지를 한 화면에 두려고 스레드로 뺐다."""
+    service_rows  = analysis['service_rows']
+    usage_rows    = analysis['usage_type_rows']
+    resource_rows = analysis['resource_rows']
+    data_source   = analysis.get('data_source', 'CUR')
+
+    return [
         *_table_section(
-            f"*[ 서비스별 비용 변화 Top {len(service_rows)} ]*",
+            f"*① 서비스별 변화 Top {len(service_rows)}*  ·  어제 vs 그제",
             ["서비스", "어제", "그제", "변화"],
             _service_rows(service_rows),
         ),
         _divider(),
         *_table_section(
-            f"*[ 리소스 타입별 비용 변화 Top {len(usage_rows)} ]*",
-            ["서비스", "타입", "어제", "그제", "변화"],
+            f"*② 사용 유형별 변화 Top {len(usage_rows)}*",
+            ["서비스", "사용 유형", "어제", "그제", "변화"],
             _usage_type_rows(usage_rows),
         ),
         _divider(),
         *_table_section(
-            f"*[ 리소스 ID별 비용 변화 Top {len(resource_rows)} ]*",
-            ["서비스", "타입", "리소스 ID", "생성자", "어제", "그제", "변화"],
+            f"*③ 리소스별 변화 Top {len(resource_rows)}*",
+            ["리소스", "사용 유형", "생성자", "어제", "변화"],
             _resource_rows(resource_rows, data_source),
-        ),
-        _context(
-            f"분석 기준: {d1_date}  |  데이터 소스: {source_label}  |  모델: {_BEDROCK_MODEL_ID}"
         ),
     ]
 
@@ -188,9 +217,14 @@ def send_main3_report(d1_date: date) -> None:
         d1_date: 리포트 기준일
     """
     analysis = collect_all(d1_date)
-    slack.post_blocks(
+    main_ts = slack.post_blocks(
         _build_main3(analysis),
-        fallback_text=f"AWS 비용 변화 분석 {d1_date} / {ACCOUNT_NAME}",
+        fallback_text=f"AWS 비용 분석 {d1_date} / {ACCOUNT_NAME}",
+    )
+    slack.post_blocks(
+        _build_main3_thread(analysis),
+        fallback_text="서비스 · 리소스별 변화",
+        thread_ts=main_ts,
     )
 
     llm_error = analysis.get('llm_error')

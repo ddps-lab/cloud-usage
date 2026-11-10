@@ -113,18 +113,18 @@ def _build_main5(billing: dict) -> list:
         ])
 
     blocks = [
-        _header(f"Neocloud Billing Report  |  {today}  |  {ACCOUNT_NAME}"),
-        *_table_section(f"*[ 청구  UTC {today} ]*",
+        _header(f"☁️ Neocloud Billing Report  |  {today}  |  {ACCOUNT_NAME}"),
+        *_table_section(f"*청구  ·  UTC {today}*",
                         ["vendor", "오늘", f"이달 ({month})", "누적"],
                         spend_rows),
         _divider(),
     ]
     if balance_rows:
-        blocks += _table_section("*[ 잔액 ]*",
+        blocks += _table_section("*잔액*",
                                  ["vendor", "잔액", "시간당", "남은 시간"],
                                  balance_rows)
     else:
-        blocks.append(_section("*[ 잔액 ]*\n_잔액을 읽지 못했습니다._"))
+        blocks.append(_section("*잔액*\n_잔액을 읽지 못했습니다._"))
     return blocks
 
 
@@ -154,7 +154,7 @@ def _build_thread_shadeform(billing: dict) -> list:
     # 청구가 아직 0 이기 때문이다 (`vendor/data.py` 의 `fold_shadeform_instances`).
     live = shadeform.get('live') or []
     blocks += _table_section(
-        "*[ 지금 도는 instance ]*",
+        "*지금 도는 instance*",
         ["instance", "GPU", "sub-provider", "시간당", "지금까지", "시작 시각(UTC)"],
         [[row['name'], row['gpu'], row['provider'],
           _money(row['usd_per_hour']), _money(row['usd_so_far']), row['started']]
@@ -167,7 +167,7 @@ def _build_thread_shadeform(billing: dict) -> list:
                  f"{row['seconds'] / 3600:,.1f}h", _money(row['usd'])]
                 for row in (shadeform.get('by_gpu') or [])]
     blocks += _table_section(
-        f"*[ GPU 종류별  {month} 이달 ]*",
+        f"*GPU 종류별  ·  {month} 이달*",
         ["GPU", "instance", "시간", "청구"],
         gpu_rows or [["_이달 청구가 없습니다._", "", "", ""]])
 
@@ -177,7 +177,7 @@ def _build_thread_shadeform(billing: dict) -> list:
              _money(row['usd']), row['ended']]
             for row in (shadeform.get('instances') or [])]
     blocks += _table_section(
-        f"*[ 끝난 instance  {month} 이달 ]*",
+        f"*끝난 instance  ·  {month} 이달*",
         ["instance", "GPU", "sub-provider", "시간", "청구", "끝난 시각(UTC)"],
         rows or [["_이달 청구된 instance 가 없습니다._", "", "", "", "", ""]])
     return blocks
@@ -205,7 +205,7 @@ def _build_thread_runpod(billing: dict) -> list:
     # 제목에 없는 말을 쓰면 읽는 사람이 이 표를 이달 전체로 오해한다.
     pods = runpod.get('pods') or []
     blocks += _table_section(
-        "*[ 지금 도는 pod ]*",
+        "*지금 도는 pod*",
         ["pod", "GPU", "개수", "시간당", "시작 시각(UTC)"],
         [[row['name'], row['gpu'], str(row['count']),
           _money(row['usd_per_hour']), row['started']] for row in pods]
@@ -215,7 +215,7 @@ def _build_thread_runpod(billing: dict) -> list:
 
     by_gpu = runpod.get('by_gpu') or []
     blocks += _table_section(
-        f"*[ GPU 종류별  {month} 이달 ]*", ["GPU", "청구"],
+        f"*GPU 종류별  ·  {month} 이달*", ["GPU", "청구"],
         [[row['name'], _money(row['usd'])] for row in by_gpu]
         or [["_이달 청구가 없습니다._", ""]])
     return blocks

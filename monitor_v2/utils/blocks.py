@@ -122,6 +122,125 @@ def split_by_aggregate(blocks: list) -> list:
 
 
 # ---------------------------------------------------------------------------
+# 표시용 이름 / 제목 헬퍼 — 모든 리포트가 같은 모양을 쓰도록 여기 모은다
+# ---------------------------------------------------------------------------
+
+SVC_SHORT = {
+    'Amazon Elastic Compute Cloud':                    'EC2',
+    'Amazon Elastic Compute Cloud - Compute':          'EC2',
+    'EC2 - Other':                                     'EC2-Other',
+    'Amazon Simple Storage Service':                   'S3',
+    'AWS Lambda':                                      'Lambda',
+    'Elastic Load Balancing':                          'ELB',
+    'Amazon Virtual Private Cloud':                    'VPC',
+    'AWS Cost Explorer':                               'Cost Explorer',
+    'AmazonCloudWatch':                                'CloudWatch',
+    'Amazon CloudFront':                               'CloudFront',
+    'Amazon Bedrock':                                  'Bedrock',
+    'Amazon Elastic Container Service for Kubernetes': 'EKS',
+    'Amazon Elastic Container Service':                'ECS',
+    'Amazon EC2 Container Registry (ECR)':             'ECR',
+    'Amazon Relational Database Service':              'RDS',
+    'Amazon DynamoDB':                                 'DynamoDB',
+    'Amazon Route 53':                                 'Route 53',
+    'Amazon Simple Notification Service':              'SNS',
+    'Amazon Simple Queue Service':                     'SQS',
+    'Amazon SageMaker':                                'SageMaker',
+    'Amazon API Gateway':                              'API Gateway',
+    'AWS Key Management Service':                      'KMS',
+    'AWS Secrets Manager':                             'Secrets Manager',
+}
+
+_WEEKDAYS = '월화수목금토일'
+
+
+def short_service(name: str) -> str:
+    """'Amazon Elastic Compute Cloud' → 'EC2'. 표에 없으면 Amazon/AWS 접두어만 뗀다."""
+    if name in SVC_SHORT:
+        return SVC_SHORT[name]
+    for prefix in ('Amazon ', 'AWS '):
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
+
+
+def short_creator(creator: str) -> str:
+    """
+    생성자 문자열을 표시용으로 줄인다.
+
+    - IAMUser:xxx:alice             → alice
+    - AssumedRole:xxx:SvcName       → SvcName (role)
+    - arn:aws:...                   → 마지막 / 이후 토큰
+    - '<서비스명> - <usage type>'   → 태그 없음 · <usage type>
+      (aws:createdBy 태그가 없는 리소스에 CUR 쿼리가 붙이는 대체 이름)
+    """
+    if not creator:
+        return '-'
+    if creator.startswith('arn:aws:'):
+        return creator.split('/')[-1]
+    parts = creator.split(':')
+    if creator.startswith('IAMUser'):
+        return parts[-1]
+    if creator.startswith('AssumedRole') and len(parts) >= 3:
+        return f"{parts[2]} (role)"
+    service, sep, usage = creator.partition(' - ')
+    if sep and (service in SVC_SHORT or service.startswith(('Amazon', 'AWS', 'Elastic'))):
+        return f"태그 없음 · {usage}"
+    return creator
+
+
+def date_label(d) -> str:
+    """date → '2026-11-09 (월)'."""
+    return f"{d} ({_WEEKDAYS[d.weekday()]})"
+
+
+def title(emoji: str, name: str, d=None, account: str = '') -> str:
+    """헤더 문구. '💰 AWS 비용  |  2026-11-09 (월)  |  hyu-ddps'."""
+    parts = [f"{emoji} {name}".strip()]
+    if d is not None:
+        parts.append(date_label(d) if hasattr(d, 'weekday') else str(d))
+    if account:
+        parts.append(account)
+    return "  |  ".join(parts)
+
+
+def money(v: float) -> str:
+    """$1,234.56. 0 보다 크지만 1센트 미만이면 '<$0.01'."""
+    if 0 < v < 0.005:
+        return "<$0.01"
+    return f"${v:,.2f}"
+
+
+def share(part: float, total: float) -> str:
+    """비중 문자열. total 이 0 이면 '-'."""
+    if total <= 0:
+        return '-'
+    pct = part / total * 100
+    return "<1%" if 0 < pct < 0.5 else f"{pct:.0f}%"
+
+
+def trend(delta: float, pct=None) -> str:
+    """▲ +$13.45 (+12.2%) / ▼ -$3.10 (-8.0%) / 변동 없음."""
+    if abs(delta) < 0.005:
+        return "– 변동 없음"
+    return f"{'▲' if delta > 0 else '▼'} {fmt_change(delta, pct)}"
+
+
+def kpi(label: str, value: str, note: str = '') -> str:
+    """fields 한 칸: 작은 라벨 + 굵은 값 (+ 보조 설명)."""
+    text = f"{label}\n*{value}*"
+    return f"{text}\n{note}" if note else text
+
+
+def ranked_lines(items: list, limit: int = 5, empty: str = "_없음_") -> str:
+    """[(이름, 비용)] → '1. 이름  *$1.00*' 줄 목록. fields 한 칸에 넣어 쓴다."""
+    rows = [(n, c) for n, c in items if c > 0][:limit]
+    if not rows:
+        return empty
+    return "\n".join(f"{i}. {n}  *{money(c)}*" for i, (n, c) in enumerate(rows, 1))
+
+
+# ---------------------------------------------------------------------------
 # 공통 계산 / 포맷 헬퍼
 # ---------------------------------------------------------------------------
 

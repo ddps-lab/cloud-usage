@@ -26,7 +26,7 @@ os.environ.setdefault('SLACK_BOT_TOKEN', 'not-a-real-token')
 os.environ.setdefault('SLACK_CHANNEL_ID', 'C000000000')
 
 from monitor_v2.cost import analysis, analysis_ce  # noqa: E402
-from monitor_v2.cost.report_analysis import _build_main3
+from monitor_v2.cost.report_analysis import _build_main3, _build_main3_thread
 
 D1 = date(2026, 11, 1)
 D2 = date(2026, 10, 31)
@@ -175,7 +175,8 @@ def _texts(blocks):
 
 def test_ce_message_states_fallback_and_source(monkeypatch, no_aws):
     monkeypatch.setattr(analysis, '_collect_raw_cur', lambda *a: None)
-    text = _texts(_build_main3(analysis.collect_all(D1)))
+    out = analysis.collect_all(D1)
+    text = _texts(_build_main3(out) + _build_main3_thread(out))
     assert ('⚠️ CUR 에 2026-11-01 데이터가 아직 없음 → Cost Explorer 값으로 대체했습니다, '
             'aws:createdBy 기준이라 상세한 IAM User 구분은 되지 않을 수 있습니다.') in text
     assert '데이터 소스: Cost Explorer (CUR 대체)' in text

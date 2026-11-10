@@ -1025,30 +1025,7 @@ EC2 $3,432 (이번 달 누계의 86.0%, 일평균 $429 수준)가 가장 큰 비
 
 
 # 서비스명 단축 — Python에서 미리 처리해 LLM에 전달
-_SVC_SHORT = {
-    'Amazon Elastic Compute Cloud':                    'EC2',
-    'Amazon Elastic Compute Cloud - Compute':          'EC2',
-    'EC2 - Other':                                     'EC2-Other',
-    'Amazon Simple Storage Service':                   'S3',
-    'AWS Lambda':                                      'Lambda',
-    'Elastic Load Balancing':                          'ELB',
-    'Amazon Virtual Private Cloud':                    'VPC',
-    'AWS Cost Explorer':                               'Cost Explorer',
-    'AmazonCloudWatch':                                'CloudWatch',
-    'Amazon CloudFront':                               'CloudFront',
-    'Amazon Bedrock':                                  'Bedrock',
-    'Amazon Elastic Container Service for Kubernetes': 'EKS',
-    'Amazon Elastic Container Service':                'ECS',
-    'Amazon Relational Database Service':              'RDS',
-    'Amazon DynamoDB':                                 'DynamoDB',
-    'Amazon Route 53':                                 'Route 53',
-    'Amazon Simple Notification Service':              'SNS',
-    'Amazon Simple Queue Service':                     'SQS',
-    'Amazon SageMaker':                                'SageMaker',
-    'Amazon API Gateway':                              'API Gateway',
-    'AWS Key Management Service':                      'KMS',
-    'AWS Secrets Manager':                             'Secrets Manager',
-}
+from ..utils.blocks import SVC_SHORT as _SVC_SHORT, short_service as _short_service  # noqa: E402  (리포트 표와 같은 짧은 이름을 쓴다)
 
 
 def _format_breakdown_line(d: dict) -> str:
@@ -1170,36 +1147,40 @@ def _fmt_mtd_breakdown(service_mtd: dict, mtd_total: float, mtd_days_elapsed: in
 # 출력하라" 류 카운팅 제약을 흔히 어겨 Top3/Top4 잘림, 통째로 누락 같은
 # 사고를 낸다. Python에서 직접 렌더링하면 100% 일관된 출력이 보장된다.
 
+_TOP_USER_BREAKDOWNS = 3   # 사용자 한 명당 보여 줄 항목 수. 넘치면 "외 N건".
+
+
 def format_top_users_section_for_slack(top_users_mtd: list, mtd_total: float) -> str:
     """
     Q17 결과 → Slack 출력 문자열 (결정론).
 
     출력 형식:
-        ▸ 이번 달 Top{N} 사용자
-        • <user> — $<금액> (이번 달 누계의 X.X%): <서비스> <usage> $<금액> (본인 비용의 X.X%), ...
+        *👤 이번 달 사용자 Top {N}*
+        *1. <user>*  —  *$<금액>*  (누계의 X.X%)
+              ◦ <서비스> <usage>  $<금액> (본인 비용의 X%)   ← 상위 3개, 나머지는 "외 N건"
 
     Args:
         top_users_mtd: fetch_mtd_top_users_with_breakdown 반환값
         mtd_total:     이번 달 누계 총비용
 
     Returns:
-        섹션 문자열 (헤더 1줄 + 사용자 N줄). 데이터 없으면 빈 문자열.
+        섹션 문자열 (Slack mrkdwn). 데이터 없으면 빈 문자열.
     """
     if not top_users_mtd or mtd_total <= 0:
         return ''
 
     n = len(top_users_mtd)
-    lines = [f"▸ 이번 달 Top{n} 사용자"]
-    for u in top_users_mtd:
+    lines = [f"*👤 이번 달 사용자 Top {n}*"]
+    for rank, u in enumerate(top_users_mtd, 1):
         user      = u['iam_user']
         user_cost = u['mtd_total']
         share     = (user_cost / mtd_total * 100) if mtd_total > 0 else 0
 
-        breakdown_parts = []
-        for d in u.get('breakdowns', []):
-            if d.get('cost', 0) < 1.0:
-                continue
-            short_svc   = _SVC_SHORT.get(d['service'], d['service'])
+        lines.append(f"*{rank}. {user}*  —  *${user_cost:,.2f}*  (누계의 {share:.1f}%)")
+
+        shown = [d for d in u.get('breakdowns', []) if d.get('cost', 0) >= 1.0]
+        for d in shown[:_TOP_USER_BREAKDOWNS]:
+            short_svc   = _short_service(d['service'])
             usage_human = d.get('usage_human') or d.get('usage_type', '')
             sub_share   = (d['cost'] / user_cost * 100) if user_cost > 0 else 0
             count_str   = (
@@ -1209,14 +1190,9 @@ def format_top_users_section_for_slack(top_users_mtd: list, mtd_total: float) ->
             )
             # CE fallback 은 usage_type 축이 없어 usage_human 이 빈 문자열이다.
             label = f"{short_svc} {usage_human}".rstrip()
-            breakdown_parts.append(
-                f"{label}{count_str} ${d['cost']:,.2f} (본인 비용의 {sub_share:.1f}%)"
-            )
-
-        line = f"• {user} — ${user_cost:,.2f} (이번 달 누계의 {share:.1f}%)"
-        if breakdown_parts:
-            line += ": " + ", ".join(breakdown_parts)
-        lines.append(line)
+            lines.append(f"      ◦ {label}{count_str}  ${d['cost']:,.2f} ({sub_share:.0f}%)")
+        if len(shown) > _TOP_USER_BREAKDOWNS:
+            lines.append(f"      ◦ 외 {len(shown) - _TOP_USER_BREAKDOWNS}건")
     return '\n'.join(lines)
 
 
@@ -1228,9 +1204,9 @@ def format_new_costs_section_for_slack(new_costs: list, top_services: list) -> s
     [신규 서비스] 라벨은 그 서비스가 어제 Top N에 없을 때, [신규 조합]은 있을 때.
 
     출력 형식:
-        ▸ 이번 달 신규 발생 (어제 ≥ $10)
-        • [신규 서비스] EKS $12.40 — mhsong: us-west-2 EKS 클러스터 운영 시간
-        • [신규 조합]   EC2 $53.00 — swjeong: us-west-2 inf2.24xlarge 온디맨드 인스턴스 ×1개 1대 평균 8시간
+        *🆕 이번 달 신규 발생*  (어제 $10 이상)
+        • `신규 서비스` *EKS $12.40*  —  mhsong: us-west-2 EKS 클러스터 운영 시간
+        • `신규 조합` *EC2 $53.00*  —  swjeong: us-west-2 inf2.24xlarge 온디맨드 인스턴스 ×1개 1대 평균 8시간
 
     Args:
         new_costs:     fetch_month_new_costs 반환값
@@ -1244,12 +1220,12 @@ def format_new_costs_section_for_slack(new_costs: list, top_services: list) -> s
 
     top_service_names = {svc['service'] for svc in (top_services or [])}
 
-    lines = [f"▸ 이번 달 신규 발생 (어제 ≥ ${_NEW_COST_THRESHOLD:.0f})"]
+    lines = [f"*🆕 이번 달 신규 발생*  (어제 ${_NEW_COST_THRESHOLD:.0f} 이상)"]
     for r in new_costs:
         short     = _SVC_SHORT.get(r['service'], r['service'])
         item_line = _format_breakdown_line(r)
-        label     = '[신규 조합]' if r['service'] in top_service_names else '[신규 서비스]'
-        lines.append(f"• {label} {short} ${r['cost_d1']:,.2f} — {item_line}")
+        label     = '신규 조합' if r['service'] in top_service_names else '신규 서비스'
+        lines.append(f"• `{label}` *{short} ${r['cost_d1']:,.2f}*  —  {item_line}")
     return '\n'.join(lines)
 
 

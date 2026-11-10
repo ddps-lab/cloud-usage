@@ -8,6 +8,9 @@ monitor_v2/cost/report_test.py
 Main 1 · Thread 2 · Thread 3 · Main 3 에 누계까지만 나오고 예상 항목은 없어야 한다.
 
 실행: python3 -m pytest monitor_v2/cost/report_test.py
+
+그리고 정돈한 레이아웃이 지키는 것: 메인 메시지는 짧게(표 1개 이하), 서비스명은 짧은
+이름, 상세 표는 스레드.
 """
 import os
 from datetime import date
@@ -15,8 +18,10 @@ from datetime import date
 os.environ.setdefault('SLACK_BOT_TOKEN', 'not-a-real-token')
 os.environ.setdefault('SLACK_CHANNEL_ID', 'C000000000')
 
-from monitor_v2.cost.report import _build_main1, _build_thread2, _build_thread3  # noqa: E402
-from monitor_v2.cost.report_analysis import _build_main3  # noqa: E402
+from monitor_v2.cost.report import _build_main1, _build_thread1, _build_thread2, _build_thread3  # noqa: E402
+from monitor_v2.cost.report_analysis import _build_main3, _build_main3_thread  # noqa: E402
+from monitor_v2.ec2.report import _build_main2  # noqa: E402
+from monitor_v2.utils.blocks import short_creator, short_service  # noqa: E402
 
 D1 = date(2026, 11, 4)
 BY_CREATOR = {'EC2': {'IAMUser:AIDA:alice': 9.58}}
@@ -29,7 +34,7 @@ def _text(blocks):
 
 def test_main1_shows_mtd_only():
     text = _text(_build_main1(D1, {'EC2': 9.58}, {'EC2': 11.90}, 81.24))
-    assert '이번달 누계' in text and '$81.24' in text
+    assert '이번 달 누계' in text and '$81.24' in text
     assert '예상' not in text and '예측' not in text
 
 
@@ -47,5 +52,91 @@ def test_main3_has_no_month_end_field():
         'mtd_total': 81.24, 'mtd_days_elapsed': 4,
     }
     text = _text(_build_main3(analysis))
-    assert '이번 달 누계 (4일 경과)' in text
+    assert '이번 달 누계' in text and '4일 경과' in text
     assert '예상' not in text and '예측' not in text
+
+
+# ---------------------------------------------------------------------------
+# 레이아웃
+# ---------------------------------------------------------------------------
+
+EC2_LONG = 'Amazon Elastic Compute Cloud'
+EKS_LONG = 'Amazon Elastic Container Service for Kubernetes'
+
+
+def _dicts(blocks):
+    return [b.to_dict() if hasattr(b, 'to_dict') else b for b in blocks]
+
+
+def _tables(blocks):
+    return [b for b in _dicts(blocks) if b.get('type') == 'markdown']
+
+
+def test_short_names():
+    assert short_service(EC2_LONG) == 'EC2'
+    assert short_service('Amazon ElastiCache') == 'ElastiCache'
+    assert short_creator('IAMUser:AIDA:alice') == 'alice'
+    assert short_creator(f'{EC2_LONG} - USW2-EBS:SnapshotUsage') == '태그 없음 · USW2-EBS:SnapshotUsage'
+
+
+def test_main1_is_one_screen():
+    d1 = {EC2_LONG: 28.88, EKS_LONG: 1.32, 'S3': 0.5, 'A': 0.4, 'B': 0.3, 'C': 0.2}
+    blocks = _build_main1(D1, d1, {EC2_LONG: 4.11}, 284.96)
+    text = _text(blocks)
+    assert len(blocks) <= 6 and len(_tables(blocks)) == 1
+    assert '| **EC2** | $28.88 |' in text and 'Amazon Elastic' not in text
+    assert '▲ +$24.77 (+602.7%)' in text
+    assert '이번 달 일평균' in text and '$71.24' in text      # 284.96 / 4일
+    assert '| C |' not in text                                  # Top 5 까지만
+
+
+def test_thread1_lists_every_service_with_share():
+    text = _text(_build_thread1(D1, {EC2_LONG: 9.0, 'S3': 1.0}, {EC2_LONG: 9.0}))
+    assert '| **합계** | **$10.00** | 100% |' in text
+    assert '| EC2 | $9.00 | 90% | – 변동 없음 |' in text
+    assert '| S3 | $1.00 | 10% | ▲ +$1.00 (신규) |' in text
+
+
+def test_thread2_puts_yesterday_and_mtd_side_by_side():
+    d1  = {EC2_LONG: {'IAMUser:AIDA:alice': 9.58}}
+    mtd = {EC2_LONG: {'IAMUser:AIDA:alice': 50.0, 'IAMUser:AIDA:bob': 70.0}}
+    blocks = _build_thread2(d1, mtd)
+    text = _text(blocks)
+    assert len(_tables(blocks)) == 1
+    assert '| **alice** | _합계_ | **$9.58** | **$50.00** |' in text
+    assert '| **bob** | _합계_ | **-** | **$70.00** |' in text
+    assert text.index('**bob**') < text.index('**alice**')      # 이번 달 누계 순
+
+
+def test_main2_is_compact():
+    blocks = _build_main2(
+        D1, {'g6e.xlarge': {'us-west-2': 21.37}}, {'g6.2xlarge': {'us-west-2': 64.5}},
+        31.77, 4.53, 211.30,
+        {'IAMUser:AIDA:hdjung': 144.37, f'{EC2_LONG} - USW2-EBS:SnapshotUsage': 9.67},
+    )
+    text = _text(blocks)
+    assert len(blocks) <= 6 and not _tables(blocks)
+    assert '1. g6e.xlarge  *$21.37*' in text and '1. hdjung  *$144.37*' in text
+    assert '태그 없음 · USW2-EBS:SnapshotUsage' in text
+    assert '사용 없음' in text                                   # Spot 이 0 이면 한 칸으로 접는다
+
+
+def test_main3_tables_live_in_thread():
+    analysis = {
+        'd1_date': D1, 'd1_total': 9.58, 'summary': '요약',
+        'service_rows': [{'service': EC2_LONG, 'cost_d1': 9.58, 'cost_d2': 11.90, 'diff': -2.32}],
+        'usage_type_rows': [],
+        'resource_rows': [{
+            'service': EKS_LONG, 'usage_type': 'USW2-AmazonEKS-Hours:perCluster',
+            'resource_id': 'arn:aws:eks:us-west-2:123456789012:cluster/hyperun',
+            'iam_user': f'{EC2_LONG} - USW2-EBS:VolumeUsage.gp3',
+            'cost_d1': 1.32, 'cost_d2': 2.40, 'diff': -1.08,
+        }],
+        'mtd_total': 81.24, 'mtd_days_elapsed': 4,
+    }
+    assert not _tables(_build_main3(analysis))
+    thread = _build_main3_thread(analysis)
+    text = _text(thread)
+    assert len(_tables(thread)) == 3
+    assert '| EC2 | $9.58 | $11.90 | ▼ -$2.32 |' in text
+    assert '| hyperun | USW2-AmazonEKS-Hours:perCluster | - | $1.32 | ▼ -$1.08 |' in text
