@@ -37,7 +37,7 @@ STOPPED_DM_HOURS    = 24
 SNAPSHOT_ALERT_DAYS = 60
 KST                 = timezone(timedelta(hours=9))
 
-_BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'amazon.nova-micro-v1:0')
+_BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'amazon.nova-lite-v1:0')
 _BEDROCK_REGION   = os.environ.get('BEDROCK_REGION', 'us-east-1')
 
 log = logging.getLogger(__name__)
@@ -142,7 +142,7 @@ def _generate_spot_ai_summary(
     d1_date,
 ) -> str:
     """
-    Nova Micro로 Spot 절감 기회 요약 생성.
+    Nova Lite로 Spot 절감 기회 요약 생성.
     절감 기회 없거나 Bedrock 실패 시 빈 문자열 반환.
     """
     user_message = _build_spot_user_message(instance_cost, spot_prices, d1_date)

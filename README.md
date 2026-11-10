@@ -41,7 +41,7 @@ uv sync
 
 | 키 | 필수 | 설명 |
 |----|------|------|
-| `BEDROCK_MODEL_ID` | ✅ | Bedrock 모델 ID (예: `amazon.nova-micro-v1:0`) |
+| `BEDROCK_MODEL_ID` | ✅ | Bedrock 모델 ID (예: `amazon.nova-lite-v1:0`) |
 | `BEDROCK_REGION` | ✅ | Bedrock 리전 (예: `us-east-1`) |
 | `NEW_COST_THRESHOLD` | ⬜ | 이번 달 신규 발생 판단 임계값 (기본: `10`, 단위: USD) |
 
@@ -110,7 +110,7 @@ uv run python -m monitor_v2.test_ec2_cur_to_slack
 
 ### AI 분석 리포트 (Main 3)
 
-CUR 데이터를 Bedrock Nova Micro로 분석해 자연어 한국어 요약을 Slack에 전송한다.
+CUR 데이터를 Bedrock Nova Lite로 분석해 자연어 한국어 요약을 Slack에 전송한다.
 
 ```bash
 # AI 분석 리포트 (Main 3)

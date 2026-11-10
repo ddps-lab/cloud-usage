@@ -6,7 +6,7 @@ Main 3 메시지 + 스레드 1개를 Slack에 발송한다.
 메인 (한 화면에 읽히도록 글만 둔다):
     헤더        — "🔍 AWS 비용 분석 | {d1_date} (요일) | {account}"
     핵심 수치   — 어제 총비용 / 이번 달 누계(N일 경과)
-    AI 요약     — 요약 / 어제 비용 / 이번 달 누계 (Nova Micro)
+    AI 요약     — 요약 / 어제 비용 / 이번 달 누계 (Nova Lite)
     Top 사용자  — 이번 달 사용자 Top N, 신규 발생 (Python 렌더링)
     context     — 데이터 소스 / 모델
 
@@ -28,7 +28,7 @@ from ..utils.blocks import (
 from .analysis import collect_all
 
 ACCOUNT_NAME      = os.environ.get('ACCOUNT_NAME')
-_BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'amazon.nova-micro-v1:0')
+_BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'amazon.nova-lite-v1:0')
 _RESOURCE_ID_MAX  = 36
 
 

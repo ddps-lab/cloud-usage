@@ -1,7 +1,7 @@
 """
 monitor_v2/cost/analysis.py
 
-CUR Athena 기반 비용 분석 + Amazon Nova Micro LLM 요약.
+CUR Athena 기반 비용 분석 + Amazon Nova Lite LLM 요약.
 
 LLM 입력 데이터 (AI 요약용):
     Q14  fetch_top_services_with_breakdown
@@ -19,7 +19,7 @@ Slack 테이블 raw 데이터 (LLM 입력 X, 표만 노출):
     Q11  fetch_resource_diff      리소스 ID별 변화
 
 환경변수:
-    BEDROCK_MODEL_ID         기본: amazon.nova-micro-v1:0
+    BEDROCK_MODEL_ID         기본: amazon.nova-lite-v1:0
     BEDROCK_REGION           기본: us-east-1
     NEW_COST_THRESHOLD       기본: 10        (이번 달 신규 판단 — 어제 ≥ $X)
 """
@@ -1399,7 +1399,7 @@ def _build_user_message(
 
 
 # ---------------------------------------------------------------------------
-# Bedrock Nova Micro 호출
+# Bedrock Nova 호출
 # ---------------------------------------------------------------------------
 
 def summarize(
@@ -1411,7 +1411,7 @@ def summarize(
     service_mtd: dict = None,
 ) -> str:
     """
-    Nova Micro에 비용 요약 요청.
+    Nova Lite에 비용 요약 요청.
 
     Bedrock 호출 실패 시 예외를 그대로 raise한다. 호출자(collect_all)가
     이를 잡아 fallback 텍스트를 만들고 예외 객체는 llm_error로 보관한다.
@@ -1429,7 +1429,7 @@ def summarize(
         'system':   [{'text': _SYSTEM_PROMPT}],
         'messages': [{'role': 'user', 'content': [{'text': user_message}]}],
         'inferenceConfig': {
-            # Nova Micro 의 최대 출력 토큰 (5,000) 까지 허용 — 2섹션 보고가 잘리지 않도록.
+            # 출력 토큰은 5,000 까지 허용 (Nova Micro 시절 상한 그대로) — 2섹션 보고가 잘리지 않도록.
             'max_new_tokens': 5000,
             'temperature': 0,
         },
@@ -1494,7 +1494,7 @@ def summarize(
 
 def collect_all(d1_date: date) -> dict:
     """
-    Athena 쿼리 + Nova Micro 요약 일괄 수집.
+    Athena 쿼리 + Nova Lite 요약 일괄 수집.
 
     LLM 입력으로 사용:
         Q14  fetch_top_services_with_breakdown    — 어제 절대값 Top + IAM 분해
