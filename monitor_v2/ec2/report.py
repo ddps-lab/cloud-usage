@@ -546,7 +546,7 @@ def _send_dms(dm_targets: list) -> None:
 
 # 금액은 전부 세후(VAT 포함 추정)로 맞춘다 (utils/tax.py).
 # cost_data(서비스 합계 · 사용자별)는 수집 단계에서 이미 세후다. ec2_data(인스턴스 타입 ·
-# 리전 · Spot)만 세전이라 여기서 곱한다.
+# 리전 · Spot · 인스턴스별 비용 · Spot 단가)만 세전이라 여기서 곱한다.
 
 
 def _apply_tax_nested(type_cost: dict, mult: float) -> dict:
@@ -588,8 +588,13 @@ def send_main2_report(cost_data: dict, ec2_data: dict) -> None:
     spot_d1           = ec2_data.get('spot_d1', 0.0) * TAX_MULTIPLIER
     spot_d2           = ec2_data.get('spot_d2', 0.0) * TAX_MULTIPLIER
     spot_mtd          = ec2_data.get('spot_mtd', 0.0) * TAX_MULTIPLIER
-    instance_cost     = ec2_data.get('instance_cost', {})
-    spot_prices       = ec2_data.get('spot_prices', {})
+    # Spot 절감 요약과 스레드의 '비용 비교' 열도 같은 세후 기준으로 본다.
+    # 실 비용과 Spot 시간당 단가에 같은 배수를 곱하므로 절감률(%)은 그대로다.
+    instance_cost     = {
+        iid: {**ic, 'cost': ic.get('cost', 0.0) * TAX_MULTIPLIER}
+        for iid, ic in ec2_data.get('instance_cost', {}).items()
+    }
+    spot_prices       = _apply_tax_nested(ec2_data.get('spot_prices', {}), TAX_MULTIPLIER)
 
     # Spot 절감 AI 요약 (CUR 버전에서만 — instance_cost 존재 시)
     spot_ai_summary = ''
