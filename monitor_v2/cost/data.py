@@ -15,6 +15,8 @@ import boto3
 from datetime import date, timedelta
 import logging
 
+from ..utils.tax import with_tax
+
 log = logging.getLogger(__name__)
 
 
@@ -253,13 +255,14 @@ def collect_all(today_kst: date) -> dict:
         'End':   (d1_date + timedelta(days=1)).strftime('%Y-%m-%d'),
     }
 
+    # 금액은 전부 세후(VAT 포함 추정)로 맞춘다. by_creator 계열은 fetch 단계에서 이미 ×1.10.
     return {
         'd1_date':         d1_date,
-        'daily_d1':        fetch_daily_by_service(ce, period_d1),
-        'daily_d2':        fetch_daily_by_service(ce, period_d2),
+        'daily_d1':        with_tax(fetch_daily_by_service(ce, period_d1)),
+        'daily_d2':        with_tax(fetch_daily_by_service(ce, period_d2)),
         'by_creator':      fetch_daily_by_service_and_creator(ce, period_d1),
         'by_creator_mtd':  fetch_mtd_by_service_and_creator(ce, period_mtd_this),
-        'by_region':       fetch_daily_by_service_and_region(ce, period_d1),
-        'by_region_mtd':   fetch_mtd_by_service_and_region(ce, period_mtd_this),
-        'mtd_this':        fetch_mtd_total(ce, period_mtd_this),
+        'by_region':       with_tax(fetch_daily_by_service_and_region(ce, period_d1)),
+        'by_region_mtd':   with_tax(fetch_mtd_by_service_and_region(ce, period_mtd_this)),
+        'mtd_this':        with_tax(fetch_mtd_total(ce, period_mtd_this)),
     }

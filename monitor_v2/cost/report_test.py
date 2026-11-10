@@ -150,3 +150,13 @@ def test_main3_tables_live_in_thread():
     assert len(_tables(thread)) == 3
     assert '| EC2 | $9.58 | $11.90 | ▼ -$2.32 |' in text
     assert '| hyperun | USW2-AmazonEKS-Hours:perCluster | - | $1.32 | ▼ -$1.08 |' in text
+
+
+def test_every_report_uses_the_same_tax_inclusive_basis():
+    """Main 1 · 2 · 3 의 EC2 금액이 같아야 한다 (예전에는 Main 1 만 세전이었다)."""
+    from monitor_v2.utils.tax import TAX_MULTIPLIER, rows_with_tax, with_tax
+    assert with_tax(10.0) == 11.0
+    assert with_tax({EC2_LONG: {'us-west-2': 10.0}}) == {EC2_LONG: {'us-west-2': 11.0}}
+    row = rows_with_tax([{'service': 'EC2', 'cost_d1': 10.0, 'cost_d2': 20.0, 'diff': -10.0}])[0]
+    assert (row['cost_d1'], row['cost_d2'], row['diff'], row['service']) == (11.0, 22.0, -11.0, 'EC2')
+    assert TAX_MULTIPLIER == 1.10

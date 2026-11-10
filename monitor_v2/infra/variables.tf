@@ -55,9 +55,9 @@ variable "athena_region" {
 # ── Bedrock (AI 분석) ──────────────────────────────────────────────────
 
 variable "bedrock_model_id" {
-  description = "Bedrock에서 사용할 모델 ID (e.g., amazon.nova-lite-v1:0)"
+  description = "Bedrock에서 사용할 모델 ID (e.g., us.anthropic.claude-haiku-5-5)"
   type        = string
-  default     = "amazon.nova-lite-v1:0"
+  default     = "us.anthropic.claude-haiku-5-5"
 }
 
 variable "bedrock_region" {

@@ -32,6 +32,7 @@ from datetime import date, timedelta
 import logging
 
 from ..slack import alert
+from ..utils.tax import with_tax
 from .owner_resolver import get_owner_maps
 from .cur_schema import add_columns_ddl, find_missing_tag_columns
 
@@ -718,13 +719,14 @@ def collect_all(today_kst: date) -> dict:
     d1_date = today_kst #- timedelta(days=1)
     d2_date = d1_date   - timedelta(days=1)
 
+    # 금액은 전부 세후(VAT 포함 추정)로 맞춘다. by_creator 계열은 fetch 단계에서 이미 ×1.10.
     return {
         'd1_date':         d1_date,
-        'daily_d1':        fetch_daily_by_service_cur(athena, d1_date),
-        'daily_d2':        fetch_daily_by_service_cur(athena, d2_date),
+        'daily_d1':        with_tax(fetch_daily_by_service_cur(athena, d1_date)),
+        'daily_d2':        with_tax(fetch_daily_by_service_cur(athena, d2_date)),
         'by_creator':      fetch_daily_by_service_and_creator_cur(athena, d1_date),
         'by_creator_mtd':  fetch_mtd_by_service_and_creator_cur(athena, d1_date),
-        'by_region':       fetch_daily_by_service_and_region_cur(athena, d1_date),
-        'by_region_mtd':   fetch_mtd_by_service_and_region_cur(athena, d1_date),
-        'mtd_this':        fetch_mtd_total_cur(athena, d1_date),
+        'by_region':       with_tax(fetch_daily_by_service_and_region_cur(athena, d1_date)),
+        'by_region_mtd':   with_tax(fetch_mtd_by_service_and_region_cur(athena, d1_date)),
+        'mtd_this':        with_tax(fetch_mtd_total_cur(athena, d1_date)),
     }

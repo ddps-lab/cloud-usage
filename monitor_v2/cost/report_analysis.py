@@ -9,7 +9,7 @@ Main 3 메시지 + 스레드 1개를 Slack에 발송한다.
     한 줄 결론    — 모델이 쓴 결론 1문장 + 해석 최대 2개 (insights.narrate)
     어제 달라진 것 — 그제 대비 크게 늘거나 준 항목과 주인
     어제 비용 구성 — 큰 서비스 3개와 그 안의 주요 항목
-    확인해 볼 것   — 신규 · 종일 가동 · 평소보다 높음 · 태그 없음 · 집중
+    확인해 볼 것   — 신규 · 종일 가동 · 평소보다 높음 · 태그 없음
     이번 달       — 누계 · 일평균 · 서비스 비중 · 사용자 비중 (각 한 줄)
     context       — 데이터 소스 / 요약을 쓴 모델
 
@@ -35,7 +35,7 @@ from . import insights
 from .analysis import collect_all
 
 ACCOUNT_NAME      = os.environ.get('ACCOUNT_NAME')
-_BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'amazon.nova-lite-v1:0')
+_BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'us.anthropic.claude-haiku-5-5')
 _RESOURCE_ID_MAX  = 36
 _RESOURCE_TABLE_ROWS = 10
 
@@ -84,7 +84,7 @@ def _resource_rows(rows: list, data_source: str = 'CUR') -> list:
     ] or [[empty, "", "", "", ""]]
 
 
-_KIND_MARK = {'신규': '🆕', '종일 가동': '⏱️', '평소보다 높음': '📈', '태그 없음': '🏷️', '집중': '👤'}
+_KIND_MARK = {'신규': '🆕', '종일 가동': '⏱️', '평소보다 높음': '📈', '태그 없음': '🏷️'}
 
 
 def _signed(v: float) -> str:

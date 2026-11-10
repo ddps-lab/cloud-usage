@@ -84,7 +84,7 @@ def test_watch_items():
     assert 'jglee' in kinds['종일 가동'] and '$9.00' in kinds['종일 가동']
     assert '일평균 $10.00의 321%' in kinds['평소보다 높음']       # EC2 90.0 / 9일
     assert '$1.07' in kinds['태그 없음']
-    assert 'hdjung' in kinds['집중'] and '51%' in kinds['집중']
+    assert '집중' not in kinds                              # 한 사용자 비중은 '이번 달' 줄에만 둔다
 
 
 def test_quiet_day_has_no_watch_items_or_drivers():

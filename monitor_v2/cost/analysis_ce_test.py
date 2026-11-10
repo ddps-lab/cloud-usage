@@ -146,7 +146,7 @@ def test_falls_back_to_ce_when_cur_has_no_d1(monkeypatch, no_aws):
     assert len(no_aws) == 1
     assert out['data_source'] == 'CE'
     assert '2026-11-01' in out['fallback_reason']
-    assert out['d1_total'] == 34.39
+    assert out['d1_total'] == pytest.approx(34.39 * analysis._TAX_MULTIPLIER)   # 총액도 세후
 
 
 def test_falls_back_to_ce_when_cur_query_fails(monkeypatch, no_aws):

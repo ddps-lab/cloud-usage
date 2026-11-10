@@ -7,7 +7,7 @@ Main 3 의 "분석" 부분. 역할을 둘로 나눈다.
         · 평소 대비   : 어제 총비용이 이번 달 일평균의 몇 % 인가
         · 변동 원인   : 그제 대비 크게 늘거나 준 항목과 그 주인 (누가 · 무엇을 · 얼마)
         · 비용 구성   : 어제 비용이 큰 서비스와 그 안의 주요 항목
-        · 확인할 것   : 신규 발생, 종일 가동, 평소보다 높은 서비스, 태그 없는 비용, 사용자 집중
+        · 확인할 것   : 신규 발생, 종일 가동, 평소보다 높은 서비스, 태그 없는 비용
     narrate()      — 모델은 그 사실을 읽고 "한 줄 결론 + 해석 최대 2개" 만 쓴다.
 
 모델 출력은 Bedrock Converse 의 tool use 로 JSON 을 강제해서 받는다. 그래서 출력에서
@@ -30,7 +30,7 @@ from .analysis import (
 
 log = logging.getLogger(__name__)
 
-_BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'amazon.nova-lite-v1:0')
+_BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'us.anthropic.claude-haiku-5-5')
 _BEDROCK_REGION   = os.environ.get('BEDROCK_REGION', 'us-east-1')
 
 # 사실을 고르는 기준. 숫자를 바꾸면 리포트에 올라오는 항목 수가 달라진다.
@@ -45,7 +45,6 @@ FULL_DAY_MIN_USD    = 5.0
 PACE_HIGH_PCT       = 150    # 서비스 어제 비용이 그 서비스 일평균의 이 % 이상이면 표시
 PACE_MIN_USD        = 5.0
 UNTAGGED_MIN_USD    = 1.0
-CONCENTRATION_PCT   = 50     # 한 사용자가 이번 달 누계의 이 % 이상이면 표시
 WATCH_MAX           = 5
 
 _AMOUNT = re.compile(r'\$\d[\d,]*(?:\.\d+)?')
@@ -256,16 +255,6 @@ def _watch(raw: dict, days: int, shown: set = frozenset()) -> list:
             f"주인을 알 수 없는 비용 어제 {money(untagged)} — {', '.join(labels[:2])}"
         )})
 
-    # 5) 한 사람에게 몰린 누계
-    users = raw['top_users_mtd']
-    if users and raw['mtd_total'] > 0:
-        top   = users[0]
-        share = top['mtd_total'] / raw['mtd_total'] * 100
-        if share >= CONCENTRATION_PCT:
-            items.append({'kind': '집중', 'text': (
-                f"{top['iam_user']}이(가) 이번 달 누계의 {share:.0f}% ({money(top['mtd_total'])})"
-            )})
-
     return items[:WATCH_MAX]
 
 
@@ -389,6 +378,7 @@ _SYSTEM_PROMPT = """\
 - 평소 대비 판정은 사실 목록의 표기(평소 수준 / 평소보다 높음 / 평소보다 낮음)를 그대로 따릅니다.
 - [확인할 것] 목록의 항목을 points 에 옮겨 적지 않습니다.
 - 사실 목록에 있는 이름과 금액만 씁니다. 금액은 목록의 표기($12.34)를 그대로 씁니다.
+  금액을 더하거나 빼서 목록에 없는 새 금액을 만들지 않습니다.
 - 원인을 추측하지 않습니다.
 - 존댓말(~입니다)로 쓰고, 마크다운 기호와 이모지는 쓰지 않습니다."""
 

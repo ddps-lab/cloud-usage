@@ -28,6 +28,7 @@ from ..utils.blocks import (
     calc_change, EC2_SERVICES,
     short_creator as _shorten_creator, title, money, trend, kpi, ranked_lines,
 )
+from ..utils.tax import TAX_MULTIPLIER
 from .iam_resolver import get_slack_user_id
 from ..slack import client as slack
 
@@ -36,7 +37,7 @@ STOPPED_DM_HOURS    = 24
 SNAPSHOT_ALERT_DAYS = 60
 KST                 = timezone(timedelta(hours=9))
 
-_BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'amazon.nova-lite-v1:0')
+_BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'us.anthropic.claude-haiku-5-5')
 _BEDROCK_REGION   = os.environ.get('BEDROCK_REGION', 'us-east-1')
 
 log = logging.getLogger(__name__)
@@ -141,7 +142,7 @@ def _generate_spot_ai_summary(
     d1_date,
 ) -> str:
     """
-    Nova Lite로 Spot 절감 기회 요약 생성.
+    모델로 Spot 절감 기회 요약 생성.
     절감 기회 없거나 Bedrock 실패 시 빈 문자열 반환.
     """
     user_message = _build_spot_user_message(instance_cost, spot_prices, d1_date)
@@ -543,10 +544,9 @@ def _send_dms(dm_targets: list) -> None:
 # 진입점
 # ---------------------------------------------------------------------------
 
-# 세금(VAT 10%) 배수. creator 기반 수치(Thread3 / Top5 IAM User)는 데이터 계층
-# (data_cur.py)에서 이미 ×1.10 적용됨. Main2 헤더의 집계값(서비스 합계 / Spot /
-# 인스턴스 타입 / 리전)은 세전이므로, 동일 기준(세후)으로 맞추기 위해 발송 직전 곱한다.
-TAX_MULTIPLIER = 1.10
+# 금액은 전부 세후(VAT 포함 추정)로 맞춘다 (utils/tax.py).
+# cost_data(서비스 합계 · 사용자별)는 수집 단계에서 이미 세후다. ec2_data(인스턴스 타입 ·
+# 리전 · Spot)만 세전이라 여기서 곱한다.
 
 
 def _apply_tax_nested(type_cost: dict, mult: float) -> dict:
@@ -574,15 +574,14 @@ def send_main2_report(cost_data: dict, ec2_data: dict) -> None:
 
     #print("ec2_data")
     #pprint(ec2_data)
-    # 헤더 집계값은 세전(CUR unblended) → 세후로 통일하기 위해 ×TAX_MULTIPLIER.
-    # 단, ec2_user_mtd 는 by_creator_mtd 기반이라 데이터 계층에서 이미 세후 (재적용 금지).
-    ec2_d1  = sum(v for k, v in cost_data['daily_d1'].items() if k in EC2_SERVICES) * TAX_MULTIPLIER
-    ec2_d2  = sum(v for k, v in cost_data['daily_d2'].items() if k in EC2_SERVICES) * TAX_MULTIPLIER
+    # cost_data 에서 온 값은 이미 세후. ec2_data 에서 온 값만 ×TAX_MULTIPLIER.
+    ec2_d1  = sum(v for k, v in cost_data['daily_d1'].items() if k in EC2_SERVICES)
+    ec2_d2  = sum(v for k, v in cost_data['daily_d2'].items() if k in EC2_SERVICES)
     ec2_mtd = sum(
         sum(regions.values())
         for svc, regions in cost_data.get('by_region_mtd', {}).items()
         if svc in EC2_SERVICES
-    ) * TAX_MULTIPLIER
+    )
     ec2_user_mtd      = _ec2_by_user(cost_data.get('by_creator_mtd', {}))
     ec2_type_cost     = _apply_tax_nested(ec2_data['type_cost'], TAX_MULTIPLIER)
     ec2_type_cost_mtd = _apply_tax_nested(ec2_data.get('type_cost_mtd', {}), TAX_MULTIPLIER)

@@ -44,19 +44,11 @@ _NEW_COST_PRIOR_CUT  = 1.0   # 이번 달 1일~그제 누적 $1 미만이면 "�
 _TOP_SERVICES_N      = 5     # ■ 현황 노출 서비스 수
 _TOP_BREAKDOWN_N     = 5     # 한 서비스 내 IAM × usage_type drill-down 수
 
-# IAM User / 서비스 단위 비용에 Tax 포함 추정 (Usage × 1.10).
-#
-# ⚠ 정합성 주의 (2026-06 크레딧 상쇄 수정 이후):
-#   이제 모든 CUR 비용 쿼리가
-#     line_item_line_item_type NOT IN ('Credit', 'Refund', 'Tax')
-#   로 Usage 행만 집계한다(= 크레딧/세금 제외, 세전 usage-only).
-#   분자(Q14~Q17)뿐 아니라 분모로 쓰는 mtd_total(fetch_mtd_total_cur)·
-#   d1_total(fetch_daily_by_service_cur) 도 동일하게 usage-only 가 되었다.
-#   → 분자에만 ×1.10 을 적용하면 비중%·세부 합계가 헤드라인 총액보다 ~10% 커진다.
-#   이 계정은 Tax 라인이 사실상 $0 이므로 ×1.10 은 현재 순수 가산 추정값이다.
-#   TODO(결정 필요): (A) ×1.10 폐지(_TAX_MULTIPLIER=1.0) 또는
-#                    (B) 분모(mtd_total/d1_total)에도 ×1.10 적용해 균일화.
-_TAX_MULTIPLIER      = 1.10
+# 금액은 전부 세후(VAT 포함 추정)로 맞춘다 (utils/tax.py).
+#   Q14~Q17 은 각 fetch 함수가 ×_TAX_MULTIPLIER 를 하고, 총액(d1/d2/mtd)과 변화 표
+#   (Q9~Q11)는 collect_all 이 raw 를 받은 직후 한 번 곱한다. 그래서 비중% 의 분자와
+#   분모가 같은 기준이고, Main 1 · Main 2 와도 같은 숫자가 나온다.
+from ..utils.tax import TAX_MULTIPLIER as _TAX_MULTIPLIER, rows_with_tax, with_tax  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -898,6 +890,17 @@ def collect_all(d1_date: date) -> dict:
             raw = collect_raw_ce(ce, d1_date, _TOP_SERVICES_N, _TOP_BREAKDOWN_N)
         except Exception as e:
             raise e from cur_error
+
+    # 총액과 변화 표를 세후로 맞춘다 (나머지 키는 수집 단계에서 이미 세후).
+    raw = {
+        **raw,
+        'd1_total':        with_tax(raw['d1_total']),
+        'd2_total':        with_tax(raw['d2_total']),
+        'mtd_total':       with_tax(raw['mtd_total']),
+        'service_rows':    rows_with_tax(raw['service_rows']),
+        'usage_type_rows': rows_with_tax(raw['usage_type_rows']),
+        'resource_rows':   rows_with_tax(raw['resource_rows']),
+    }
 
     service_rows    = raw['service_rows']
     usage_type_rows = raw['usage_type_rows']
