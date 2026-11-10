@@ -70,7 +70,6 @@ uv sync
 | 추가 환경변수 | 없음 | `ATHENA_OUTPUT_LOCATION` 필요 |
 | 쿼리 레퍼런스 | — | `monitor_v2/cost/queries.sql` |
 | 메시지 구성 | 동일 | 동일 |
-| forecast | CE forecast API | CE forecast API (공통) |
 
 ---
 
@@ -120,7 +119,7 @@ uv run python -m monitor_v2.test_main3
 
 리포트 구성:
 
-- **상단 수치**: 어제 총비용 / 이번 달 누계 (N일 경과) / 월말 예상
+- **상단 수치**: 어제 총비용 / 이번 달 누계 (N일 경과)
 - **AI 요약 (3문단 통찰형)**:
   1. 결론 한 줄 + 월간 흐름
   2. 어제 비용의 driver 분석 (서비스 비중 + IAM × 인스턴스 타입 + 1대 평균 가동 시간 + 서비스별 페이스 비교)
@@ -133,17 +132,17 @@ uv run python -m monitor_v2.test_main3
 
 #### 비용 리포트
 
-- **Main**: 일일 비용 (당일/전일) + 월 누계 + 이달 예상 + Top 5 서비스
+- **Main**: 일일 비용 (당일/전일) + 월 누계 + Top 5 서비스
 - **Thread 1**: 전체 서비스 비용 목록
 - **Thread 2**: IAM User별 비용 분석 (당일 / MTD)
-- **Thread 3**: 서비스 + 리전별 비용 (당일 / MTD / 예상)
+- **Thread 3**: 서비스 + 리전별 비용 (당일 / MTD)
 
 #### EC2 리포트
 
 - **Main**: EC2 비용 (당일/전일/MTD) + 활성 리전 + Top 5 인스턴스 타입 + Top 5 IAM User
 - **Thread 1**: 리전별 인스턴스 상세 (On-Demand/Spot × running/stopped/terminated)
 - **Thread 2**: 미사용 EBS 볼륨 + Snapshot 목록
-- **Thread 3**: IAM User별 EC2 비용 (당일 / MTD / 이달 예상)
+- **Thread 3**: IAM User별 EC2 비용 (당일 / MTD)
 
 ---
 

@@ -18,7 +18,6 @@ report.py 의 send_main1_report() 를 그대로 사용할 수 있다.
     Q5  fetch_mtd_by_service_and_creator       → by_creator_mtd
     Q6  fetch_mtd_by_service_and_region        → by_region_mtd
     Q7  fetch_mtd_total                        → mtd_this
-    Q8  fetch_cost_forecast → CE API 그대로 (data.py 공유)
 
 환경변수:
     ATHENA_DATABASE        쿼리 대상 DB (기본: hyu_ddps_logs)
@@ -33,7 +32,6 @@ from datetime import date, timedelta
 import logging
 
 from ..slack import alert
-from .data import fetch_forecast_or_estimate  # Q8: CE API 재사용, 실패하면 자체 추정
 from .owner_resolver import get_owner_maps
 from .cur_schema import add_columns_ddl, find_missing_tag_columns
 
@@ -702,7 +700,6 @@ def collect_all(today_kst: date) -> dict:
 
     CE 데이터 지연 보정:
         리포트 기준일(d1_date) = today_kst - 2일
-        forecast 만 today_kst 기준 CE API 사용 (Q8)
 
     Returns:
         {
@@ -714,18 +711,12 @@ def collect_all(today_kst: date) -> dict:
             'by_region':      dict,   # {service: {region: float}}
             'by_region_mtd':  dict,   # {service: {region: float}}
             'mtd_this':       float,
-            'forecast':       float,  # CE API, 실패하면 자체 추정 (0.0 = 예측 불가)
-            'forecast_source': 'CE' | 'ESTIMATE' | None,
         }
     """
     athena = boto3.client('athena', region_name=_ATHENA_REGION)
-    ce     = boto3.client('ce',     region_name='us-east-1')
 
     d1_date = today_kst #- timedelta(days=1)
     d2_date = d1_date   - timedelta(days=1)
-
-    mtd_this = fetch_mtd_total_cur(athena, d1_date)
-    forecast, forecast_source = fetch_forecast_or_estimate(ce, mtd_this, d1_date)
 
     return {
         'd1_date':         d1_date,
@@ -735,7 +726,5 @@ def collect_all(today_kst: date) -> dict:
         'by_creator_mtd':  fetch_mtd_by_service_and_creator_cur(athena, d1_date),
         'by_region':       fetch_daily_by_service_and_region_cur(athena, d1_date),
         'by_region_mtd':   fetch_mtd_by_service_and_region_cur(athena, d1_date),
-        'mtd_this':        mtd_this,
-        'forecast':        forecast,
-        'forecast_source': forecast_source,
+        'mtd_this':        fetch_mtd_total_cur(athena, d1_date),
     }

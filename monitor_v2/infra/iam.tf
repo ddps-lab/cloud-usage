@@ -34,13 +34,12 @@ resource "aws_iam_policy" "monitor_v2" {
     Version = "2012-10-17"
     Statement = [
       # ── Cost Explorer ───────────────────────────────────────────────
-      # cost/data.py: fetch_daily_*, fetch_mtd_*, fetch_cost_forecast
+      # cost/data.py: fetch_daily_*, fetch_mtd_*
       {
         Sid    = "CostExplorer"
         Effect = "Allow"
         Action = [
           "ce:GetCostAndUsage",
-          "ce:GetCostForecast",
         ]
         Resource = "*"
       },

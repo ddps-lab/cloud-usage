@@ -43,8 +43,7 @@ def main():
               f"  fallback_reason={analysis['fallback_reason']}")
         print(f"[test_main3] d1_total=${analysis['d1_total']:,.2f}"
               f"  d2_total=${analysis['d2_total']:,.2f}"
-              f"  mtd_total=${analysis['mtd_total']:,.2f}"
-              f"  forecast_total=${analysis['forecast_total']:,.2f}")
+              f"  mtd_total=${analysis['mtd_total']:,.2f}")
         blocks = [b.to_dict() if hasattr(b, 'to_dict') else b
                   for b in _build_main3(analysis)]
         print(json.dumps(blocks, ensure_ascii=False, indent=2))

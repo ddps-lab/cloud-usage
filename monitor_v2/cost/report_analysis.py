@@ -6,7 +6,7 @@ Main 3 메시지를 Slack에 발송한다.
 
 구성:
     헤더        — "AWS 비용 변화 분석 | {d1_date} | {account}"
-    요약 수치   — 어제 총비용 / 이번 달 누계(N일) / 월말 예상
+    요약 수치   — 어제 총비용 / 이번 달 누계(N일)
     Q9  테이블  — 서비스별 비용 변화 Top
     Q10 테이블  — 리소스 타입별 비용 변화 Top
     Q11 테이블  — 리소스 ID별 비용 변화 Top
@@ -102,7 +102,6 @@ def _build_main3(analysis: dict) -> list:
     resource_rows     = analysis['resource_rows']
     mtd_total         = analysis.get('mtd_total', 0.0)
     mtd_days_elapsed  = analysis.get('mtd_days_elapsed', 0)
-    forecast_total    = analysis.get('forecast_total', 0.0)
     top_users_section = analysis.get('top_users_section', '')
     new_costs_section = analysis.get('new_costs_section', '')
     data_source       = analysis.get('data_source', 'CUR')
@@ -113,10 +112,6 @@ def _build_main3(analysis: dict) -> list:
         (
             f"*이번 달 누계 ({mtd_days_elapsed}일 경과)*\n`${mtd_total:,.2f}`"
             if mtd_total > 0 else "*이번 달 누계*\n`데이터 없음`"
-        ),
-        (
-            f"*월말 예상*\n`${forecast_total:,.2f}`"
-            if forecast_total > 0 else "*월말 예상*\n`예측 불가`"
         ),
     ]
 
@@ -182,7 +177,7 @@ def _build_main3(analysis: dict) -> list:
 
 def send_main3_report(d1_date: date) -> None:
     """
-    Main 3 발송. mtd_this / forecast 는 collect_all 내부에서 수집한다.
+    Main 3 발송. mtd_this 는 collect_all 내부에서 수집한다.
 
     Bedrock 호출이 실패한 경우 fallback 텍스트가 포함된 메인 메시지를 먼저
     발송한 뒤, 보관해 둔 예외(llm_error)를 그대로 raise 한다. 호출자

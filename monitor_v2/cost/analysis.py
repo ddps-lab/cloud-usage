@@ -10,8 +10,8 @@ LLM 입력 데이터 (AI 요약용):
     Q15  fetch_month_new_costs
          이번 달 들어 처음 발생한 큰 비용 항목
          → ▲ 이번 달 신규 발생 섹션 데이터
-    MTD  fetch_mtd_total_cur + fetch_forecast_or_estimate
-         이번 달 누계 + 월말 예상 → 월간 맥락 단락
+    MTD  fetch_mtd_total_cur
+         이번 달 누계 → 월간 맥락 단락
 
 Slack 테이블 raw 데이터 (LLM 입력 X, 표만 노출):
     Q9   fetch_service_diff       서비스별 어제 vs 그제 변화
@@ -41,7 +41,6 @@ from .data_cur import (
     _build_creator_case_sql,
 )
 from ..slack import alert
-from .data import fetch_forecast_or_estimate
 
 log = logging.getLogger(__name__)
 
@@ -796,7 +795,7 @@ _SYSTEM_PROMPT = """\
 
 === 출력 구조 — 정확히 다음 형식 ===
 
-(첫 줄) 어제 총비용 + 이번 달 누계/월말 예상 한 줄 요약
+(첫 줄) 어제 총비용 + 이번 달 누계 한 줄 요약
 
 (빈 줄)
 ■ 어제 비용 분석
@@ -820,8 +819,8 @@ _SYSTEM_PROMPT = """\
 
 === 첫 줄 작성 ===
 
-한 줄로 어제 총비용 + 이번 달 누계 + 월말 예상.
-형식: "어제(<날짜>) AWS 비용은 $X.XX였습니다. 이번 달 N일 동안 $X.XX를 사용했으며, 이 추세가 이어지면 월말 약 $Y가 예상됩니다."
+한 줄로 어제 총비용 + 이번 달 누계. 월말 예상·전망 금액은 쓰지 말 것.
+형식: "어제(<날짜>) AWS 비용은 $X.XX였습니다. 이번 달 N일 동안 $X.XX를 사용했습니다."
 
 (빈 줄 한 줄)
 
@@ -989,7 +988,7 @@ EC2 인스턴스 사용 시간 (반드시 준수):
 
 [입력]
 어제(2026-05-08) AWS 비용  $126.14
-이번 달 8일 동안 $3,983.00 사용. 이대로 진행 시 월말 예상 약 $13,268.00.
+이번 달 8일 동안 $3,983.00 사용.
 
 === 어제 비용 분석 raw ===
 EC2  $111.00  ▸ 어제의 88%
@@ -1013,7 +1012,7 @@ EKS  $145.00  ▸ 이번 달 누계의 3.6%  일평균 $18.00 수준
 Bedrock  $96.00  ▸ 이번 달 누계의 2.4%  일평균 $12.00 수준
 
 [모범 출력 — Top 사용자 / 신규 발생은 Python 측에서 별도 출력되므로 절대 포함하지 말 것]
-어제(2026-05-08) AWS 비용은 $126.14였습니다. 이번 달 8일 동안 $3,983을 사용했으며, 이 추세가 이어지면 월말 약 $13,268이 예상됩니다.
+어제(2026-05-08) AWS 비용은 $126.14였습니다. 이번 달 8일 동안 $3,983을 사용했습니다.
 
 ■ 어제 비용 분석
 어제 비용은 EC2가 88%($111)로 가장 큰 비중을 차지했습니다. 그 안에서는 swjeong의 us-west-2 inf2.24xlarge 1대($53, 48%)가 1대 평균 8시간 가동되어 가장 큰 비중을 만들었고, jhpark의 inf2.24xlarge 3대($22, 20%)가 1대 평균 1시간 가동되어 다음으로 큰 비중을 차지했으며, mhsong의 m5.8xlarge 5대($18, 16%)도 1대 평균 30분 가동되어 일부를 차지합니다. EC2는 이번 달 일평균 $429 수준으로 발생 중이며 어제 $111은 평소보다 낮은 흐름입니다. S3는 어제 $9가 발생했으며 swjeong의 us-west-2 스토리지($3, 33%)와 mhsong의 스토리지($2, 22%)가 주된 항목입니다. 그 외 EKS $2, Bedrock $1 등 합쳐 약 $3가 함께 발생했습니다.
@@ -1359,7 +1358,7 @@ def _fmt_signals(signals: list) -> str:
 
 
 def _calc_pace_context(
-    d1_total: float, mtd_total: float, mtd_days_elapsed: int, forecast_total: float,
+    d1_total: float, mtd_total: float, mtd_days_elapsed: int,
 ) -> str:
     """
     어제 비용이 이번 달 페이스 대비 어떤 위치인지 사실로만 표현.
@@ -1369,10 +1368,7 @@ def _calc_pace_context(
         return '(이번 달 페이스 데이터 없음)'
 
     daily_avg = mtd_total / mtd_days_elapsed
-    parts = [f"이번 달 일평균: ${daily_avg:,.2f}"]
-    if forecast_total > 0:
-        parts.append(f"월말 총 예상: ${forecast_total:,.2f}")
-    return ' / '.join(parts)
+    return f"이번 달 일평균: ${daily_avg:,.2f}"
 
 
 # ---------------------------------------------------------------------------
@@ -1385,7 +1381,6 @@ def _build_user_message(
     top_services: list,
     mtd_total: float,
     mtd_days_elapsed: int,
-    forecast_total: float,
     service_mtd: dict = None,
 ) -> str:
     """
@@ -1408,11 +1403,7 @@ def _build_user_message(
     else:
         mtd_line = "이번 달 누계 데이터 없음."
 
-    forecast_line = (
-        f" 이대로 진행 시 월말 예상 약 ${forecast_total:,.2f}."
-        if forecast_total > 0 else ""
-    )
-    monthly_block = mtd_line + forecast_line
+    monthly_block = mtd_line
 
     # Top 사용자 / 신규 발생은 LLM에 넣지 않는다 — Python에서 직접 렌더링하므로
     # 입력에서 빠져야 LLM이 임의로 비슷한 섹션을 만들거나 잘라내는 사고가 없다.
@@ -1441,7 +1432,6 @@ def summarize(
     top_services: list,
     mtd_total: float,
     mtd_days_elapsed: int,
-    forecast_total: float,
     service_mtd: dict = None,
 ) -> str:
     """
@@ -1456,7 +1446,6 @@ def summarize(
         top_services=top_services,
         mtd_total=mtd_total,
         mtd_days_elapsed=mtd_days_elapsed,
-        forecast_total=forecast_total,
         service_mtd=service_mtd,
     )
     bedrock = boto3.client('bedrock-runtime', region_name=_BEDROCK_REGION)
@@ -1529,7 +1518,7 @@ def summarize(
 
 def collect_all(d1_date: date) -> dict:
     """
-    Athena 쿼리 + CE Forecast + Nova Micro 요약 일괄 수집.
+    Athena 쿼리 + Nova Micro 요약 일괄 수집.
 
     LLM 입력으로 사용:
         Q14  fetch_top_services_with_breakdown    — 어제 절대값 Top + IAM 분해
@@ -1537,7 +1526,6 @@ def collect_all(d1_date: date) -> dict:
         Q16  fetch_service_mtd_breakdown          — 서비스별 MTD pace
         Q17  fetch_mtd_top_users_with_breakdown   — 이번 달 누계 Top 사용자 + 서비스 분해
         MTD  fetch_mtd_total_cur                  — 이번 달 누계
-        FCST fetch_forecast_or_estimate           — 월말 예상 (CE, 실패하면 자체 추정)
 
     Slack 테이블 raw 데이터로만 사용 (LLM 미입력):
         Q9, Q10, Q11
@@ -1557,8 +1545,6 @@ def collect_all(d1_date: date) -> dict:
             'top_users_mtd':     list,   # Q17
             'mtd_total':         float,
             'mtd_days_elapsed':  int,
-            'forecast_total':    float,
-            'forecast_source':   'CE' | 'ESTIMATE' | None,
             'summary':           str,
             'llm_error':         Exception | None,  # Bedrock 호출 실패 시 잡힌 예외
             'data_source':       'CUR' | 'CE',
@@ -1603,17 +1589,6 @@ def collect_all(d1_date: date) -> dict:
     mtd_total       = raw['mtd_total']
     mtd_days_elapsed = d1_date.day
 
-    # forecast = 남은 날의 예상 비용. mtd_total + forecast = 월말 총 예상.
-    # CE forecast 가 실패하면 이번 달 일평균 x 남은 일수로 추정한다 (forecast_source='ESTIMATE').
-    try:
-        forecast, forecast_source = fetch_forecast_or_estimate(ce, mtd_total, d1_date)
-    except Exception as exc:
-        log.warning("CE forecast 실패 (무시): %s", exc)
-        alert.notify('이달 예상 비용 산정', exc,
-                     handling='이달 예상 비용을 제외하고 리포트를 작성했습니다.')
-        forecast, forecast_source = 0.0, None
-    forecast_total = mtd_total + forecast if forecast > 0 else 0.0
-
     # LLM 호출 실패 시 메인 메시지 발송은 fallback 텍스트로 진행하되,
     # 잡은 예외 객체를 llm_error 로 보관해 호출자(send_main3_report)가
     # 발송 후 별도 에러 알림을 만들 수 있도록 한다.
@@ -1625,7 +1600,6 @@ def collect_all(d1_date: date) -> dict:
             top_services=top_services,
             mtd_total=mtd_total,
             mtd_days_elapsed=mtd_days_elapsed,
-            forecast_total=forecast_total,
             service_mtd=service_mtd,
         )
     except Exception as e:
@@ -1651,8 +1625,6 @@ def collect_all(d1_date: date) -> dict:
         'top_users_mtd':     top_users_mtd,
         'mtd_total':         mtd_total,
         'mtd_days_elapsed':  mtd_days_elapsed,
-        'forecast_total':    forecast_total,
-        'forecast_source':   forecast_source,
         'summary':           summary,
         'top_users_section': top_users_section,
         'new_costs_section': new_costs_section,

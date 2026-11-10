@@ -120,37 +120,44 @@ def post_error(context: str, error: Exception, meta: dict = None) -> None:
         meta:    추가 메타데이터 (report_type / date_mode / account_id / d1_date 등)
 
     동작:
-        - 헤더 + 메타 필드(2열) + 에러 메시지 + traceback 마지막 10줄
+        - 헤더 + 실패 단계 + 메타 필드(2열) + 에러 메시지 + traceback 마지막 10줄
         - Block Kit 발송 실패 시 plain text 한 줄로 fallback
         - 그래도 실패하면 조용히 삼켜 Lambda 종료를 막지 않는다.
     """
+    from . import alert
+
     error_type = type(error).__name__
     error_msg  = (str(error) or '(메시지 없음)')[:500]
 
     tb_text  = ''.join(_traceback.format_exception(type(error), error, error.__traceback__))
     tb_tail  = '\n'.join(tb_text.splitlines()[-10:])[:2500]
 
-    fields = [f"*단계*\n`{context}`", f"*에러 타입*\n`{error_type}`"]
+    stage    = alert.stage_label(context)
+    handling = '해당 단계가 중단되어 리포트를 발송하지 못했습니다.'
+
+    # 시스템 알림(alert.build_blocks)과 같은 순서: 무슨 일 → 필드 → 에러 원문.
     # report_type 은 내부 이벤트 값이라 표시하지 않는다. 나머지 키는 한국어 이름으로 보인다.
     labels = {'date': '기준일', 'account_id': '계정 ID'}
+    fields = []
     for k, v in (meta or {}).items():
         if k == 'report_type' or not v:
             continue
-        fields.append(f"*{labels.get(k, k)}*\n`{v}`")
+        fields.append(f"*{labels.get(k, k)}*\n{v}")
+    fields.append(f"*에러*\n`{error_type}`")
 
     blocks = [
-        _header(f"🚨 Daily Report Failed | {ACCOUNT_NAME}"),
+        _header(alert.title('FAILED', ACCOUNT_NAME)),
+        _section(f"*{stage}*\n{handling}"),
         _fields_section(fields),
-        _section(f"*에러 메시지*\n```{error_msg}```"),
-        _section(f"*Traceback (last 10 lines)*\n```{tb_tail}```"),
+        _section(f"```{error_msg}```"),
+        _section(f"*Traceback (마지막 10줄)*\n```{tb_tail}```"),
     ]
 
-    fallback = f"[{ACCOUNT_NAME}] Daily Report {context} 오류: {error_type}: {error_msg[:200]}"
+    fallback = (f"{alert.title('FAILED', ACCOUNT_NAME)} — {stage}: "
+                f"{error_type}: {error_msg[:200]}")
 
     # 같은 에러를 운영 알림 채널(system-monitoring)에도 보낸다. 이 단계의 리포트는 나가지 않았다.
-    from . import alert
-    alert.notify(alert.stage_label(context), error, status='FAILED',
-                 handling='해당 단계가 중단되어 리포트를 발송하지 못했습니다.', meta=meta)
+    alert.notify(stage, error, status='FAILED', handling=handling, meta=meta)
 
     try:
         post_blocks(blocks, fallback_text=fallback)

@@ -7,7 +7,7 @@ Main 2 메시지 (EC2 전용) + 스레드 3개를 Block Kit으로 순차 발송�
     1. Main 2   — EC2 총 비용 (당일/전일/MTD) + 비용 발생 리전 + Top 5 인스턴스 타입 + Top 5 IAM User
     2. Thread 1 — 전체 인스턴스 상세 (리전별 코드 블록, Slack 자동 '더 보기' 토글)
     3. Thread 2 — 미사용 리소스 목록 (EBS + Snapshot)
-    4. Thread 3 — IAM User별 EC2 비용 분석 + 예상 비용
+    4. Thread 3 — IAM User별 EC2 비용 분석
 
 환경변수:
     ACCOUNT_NAME: AWS 계정 별칭 (표시용)
@@ -532,22 +532,16 @@ def _build_thread2_unused(
 
 
 # ---------------------------------------------------------------------------
-# Thread 3: IAM User별 EC2 비용 분석 + 예상 비용
+# Thread 3: IAM User별 EC2 비용 분석
 # ---------------------------------------------------------------------------
 
 def _build_thread3_ec2_by_user(
     by_creator: dict,
     by_creator_mtd: dict,
-    ec2_mtd: float,
-    mtd_this: float,
-    forecast: float,
     d1_date=None,
 ) -> list:
     d1_totals  = _ec2_by_user(by_creator)
     mtd_totals = _ec2_by_user(by_creator_mtd)
-
-    # EC2가 전체 MTD에서 차지하는 비율로 EC2 잔여 예측 산출
-    ec2_forecast = (forecast * ec2_mtd / mtd_this) if (forecast > 0 and mtd_this > 0) else 0.0
 
     all_creators = set(d1_totals) | set(mtd_totals)
     sorted_rows  = sorted(
@@ -560,30 +554,21 @@ def _build_thread3_ec2_by_user(
     for c, d1, mtd in sorted_rows:
         if d1 <= 0 and mtd <= 0:
             continue
-        if ec2_forecast > 0 and ec2_mtd > 0:
-            user_fc   = ec2_forecast * (mtd / ec2_mtd)
-            projected = mtd + user_fc
-            fc_str    = f"${projected:,.2f} _(+${user_fc:,.2f})_"
-        else:
-            fc_str = "-"
-        table_rows.append([_shorten_creator(c), f"${d1:,.4f}", f"${mtd:,.2f}", fc_str])
+        table_rows.append([_shorten_creator(c), f"${d1:,.4f}", f"${mtd:,.2f}"])
 
     if not table_rows:
-        table_rows = [["(데이터 없음)", "", "", ""]]
+        table_rows = [["(데이터 없음)", "", ""]]
 
     date_label = str(d1_date) if d1_date else "당일"
-    blocks = [
+    return [
         _header("Thread 3  |  IAM User별 EC2 비용"),
         _divider(),
         *_table_section(
-            f"*[ EC2 비용 ({date_label} / MTD / 이달 예상) ]*",
-            ["사용자", date_label, "MTD", "이달 예상"],
+            f"*[ EC2 비용 ({date_label} / MTD) ]*",
+            ["사용자", date_label, "MTD"],
             table_rows,
         ),
     ]
-    if ec2_forecast <= 0:
-        blocks.append(_context("* 잔여 예측 없음 — CE forecast API 요청 실패 또는 당월 1일"))
-    return blocks
 
 
 # ---------------------------------------------------------------------------
@@ -743,9 +728,6 @@ def send_main2_report(cost_data: dict, ec2_data: dict) -> None:
         _build_thread3_ec2_by_user(
             cost_data.get('by_creator', {}),
             cost_data.get('by_creator_mtd', {}),
-            ec2_mtd,
-            cost_data.get('mtd_this', 0.0),
-            cost_data.get('forecast', 0.0),
             d1_date=d1_date,
         ),
         fallback_text="Thread 3: IAM User별 EC2 비용",

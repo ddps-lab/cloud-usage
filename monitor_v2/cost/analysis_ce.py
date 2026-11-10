@@ -273,7 +273,7 @@ def fetch_mtd_top_users_with_breakdown_ce(
 def collect_raw_ce(ce, d1_date: date, top_n: int, breakdown_top: int) -> dict:
     """
     analysis.collect_all 의 CUR 수집 단계와 같은 키를 CE 로 채운다.
-    forecast / LLM 요약 / Slack 섹션 렌더링은 collect_all 이 공통으로 한다.
+    LLM 요약 / Slack 섹션 렌더링은 collect_all 이 공통으로 한다.
     """
     d2_date = d1_date - timedelta(days=1)
     d1_total, d2_total, service_rows = fetch_daily_totals_ce(ce, d1_date, d2_date)

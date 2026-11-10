@@ -203,7 +203,7 @@ def lambda_handler(event, context):
     base_meta['account_id'] = account_id
 
     # ── Cost 데이터 수집 ──────────────────────────────────────────
-    # 기본: CUR/Athena 경로(data_cur.py). d1 = today_kst (forecast만 CE 사용).
+    # 기본: CUR/Athena 경로(data_cur.py). d1 = today_kst.
     # 다음 두 경우 모두 Cost Explorer(data.py)로 fallback:
     #   (1) Athena 쿼리 예외 (CUR 테이블 부재 등)
     #   (2) 예외는 없지만 조회 결과가 비어 있음 (해당 월 CUR 미적재 — 6월처럼)
