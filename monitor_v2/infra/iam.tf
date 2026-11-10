@@ -55,6 +55,8 @@ resource "aws_iam_policy" "monitor_v2" {
           "ec2:DescribeSnapshots",
           "ec2:DescribeImages",
           "ec2:DescribeRegions",
+          # ec2/data_cur.py: collect_spot_prices (Spot 전환 절감 요약의 시간당 단가)
+          "ec2:DescribeSpotPriceHistory",
         ]
         Resource = "*"
       },
